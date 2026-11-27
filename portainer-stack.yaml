@@ -1,6 +1,6 @@
 services:
   monitor:
-    image: school-monitor:hermes
+    image: school-monitor:20261127-dedup
     command: ["monitor"]
     pull_policy: never
     restart: unless-stopped

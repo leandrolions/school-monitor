@@ -28,7 +28,7 @@ func (c *Client) Send(ctx context.Context, body string) error {
 			OK bool `json:"ok"`
 		}
 		if json.Unmarshal(raw, &result) != nil || !result.OK {
-			return fmt.Errorf("Telegram não confirmou a entrega")
+			return fmt.Errorf("Telegram did not confirm delivery")
 		}
 	}
 	return nil

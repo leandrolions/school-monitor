@@ -38,7 +38,7 @@ func Run() error {
 		return checkHermes(ctx)
 	}
 	if mode != "monitor" && mode != "groups" {
-		return fmt.Errorf("uso: school-monitor [monitor|groups|check-hermes]")
+		return fmt.Errorf("usage: school-monitor [monitor|groups|check-hermes]")
 	}
 	loc, err := time.LoadLocation(env("TZ", "America/Argentina/Buenos_Aires"))
 	if err != nil {
@@ -50,20 +50,20 @@ func Run() error {
 	}
 	if mode == "monitor" {
 		if os.Getenv("ALLOW_EXTERNAL_PROCESSING") != "yes" {
-			log.Print("School Monitor pausado: processamento externo desativado. Nenhuma conexão com WhatsApp, OpenAI ou Telegram será iniciada. Configure os segredos e confirme o consentimento antes de ativar.")
+			log.Print("School Monitor paused: external processing is disabled. No connections to WhatsApp, Hermes, or Telegram will be started. Configure credentials and confirm consent before enabling processing.")
 			<-ctx.Done()
 			return nil
 		}
 		for _, k := range []string{"GROUP_JID", "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID"} {
 			if os.Getenv(k) == "" {
-				return fmt.Errorf("configure %s", k)
+				return fmt.Errorf("set the %s environment variable", k)
 			}
 		}
 		if _, err := hermes.ConfigFromEnv(); err != nil {
 			return err
 		}
 		if !strings.HasSuffix(os.Getenv("GROUP_JID"), "@g.us") {
-			return fmt.Errorf("GROUP_JID deve identificar um grupo @g.us")
+			return fmt.Errorf("GROUP_JID must identify an @g.us group")
 		}
 	}
 	wa, err := whatsapp.Open(ctx, filepath.Join(dir, "whatsapp.db"))
@@ -103,11 +103,11 @@ func Run() error {
 	for _, g := range groups {
 		if g.JID.String() == os.Getenv("GROUP_JID") {
 			found = true
-			log.Printf("Monitorando %s (%s)", g.Name, g.JID.String())
+			log.Printf("Monitoring %s (%s)", g.Name, g.JID.String())
 		}
 	}
 	if !found {
-		return fmt.Errorf("GROUP_JID não encontrado nos grupos da conta")
+		return fmt.Errorf("GROUP_JID was not found among the account's groups")
 	}
 	if err = app.Enqueue(ctx, "startup-"+time.Now().Format("20060102150405"), "School Monitor iniciado. Grupo: "+env("GROUP_NAME", "3* Grado A")); err != nil {
 		return err
@@ -116,7 +116,7 @@ func Run() error {
 	defer tick.Stop()
 	for {
 		if e := app.Cycle(ctx, time.Now().In(loc)); e != nil && ctx.Err() == nil {
-			log.Print("ciclo falhou; nova tentativa em 30s: ", e)
+			log.Print("monitor cycle failed; retrying in 30s: ", e)
 		}
 		select {
 		case <-ctx.Done():
@@ -138,14 +138,14 @@ func checkHermes(ctx context.Context) error {
 		return err
 	}
 	analysis, err := hermes.New(cfg, httpapi.NewClient()).Extract(ctx, domain.AnalysisInput{
-		Now: now.Format(time.RFC3339), NewMessages: []domain.Message{{ID: "synthetic-hermes-check", At: now.Format(time.RFC3339), Sender: "teste-ficticio", Text: "Comunicado oficial de la escuela: reunión de padres el " + day + " a las 18:00. Confirmar asistencia."}}, Previous: []domain.Message{}, KnownEvents: []domain.Event{},
+		Now: now.Format(time.RFC3339), NewMessages: []domain.Message{{ID: "synthetic-hermes-check", At: now.Format(time.RFC3339), Sender: "synthetic-test", Text: "Comunicado oficial de la escuela: reunión de padres el " + day + " a las 18:00. Confirmar asistencia."}}, Previous: []domain.Message{}, KnownEvents: []domain.Event{},
 	})
 	if err != nil {
 		return err
 	}
 	if len(analysis.Events) != 1 || analysis.Events[0].Date != day || !domain.ShouldAlert(analysis.Events[0], now, loc) {
-		return fmt.Errorf("Hermes respondeu, mas não identificou corretamente o compromisso fictício")
+		return fmt.Errorf("Hermes responded but did not correctly identify the synthetic event")
 	}
-	fmt.Println("Hermes OK: JSON válido e compromisso fictício identificado na janela de 14 dias. Nenhuma mensagem real foi usada.")
+	fmt.Println("Hermes OK: valid JSON and a synthetic event identified within the 14-day window. No real messages were used.")
 	return nil
 }

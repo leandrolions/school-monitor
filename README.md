@@ -6,6 +6,8 @@ O School Monitor é uma aplicação em Go para ajudar famílias a acompanhar a r
 
 O foco atual são grupos escolares argentinos com mensagens em espanhol. As interpretações, orientações e notificações são produzidas em português.
 
+A [especificação completa do projeto](SPEC.md) reúne as regras de negócio, os contratos, os critérios de aceitação e os limites do comportamento atual.
+
 ## Para que serve
 
 Em um grupo escolar, um aviso sobre uma reunião pode ficar entre dezenas de respostas, agradecimentos e conversas informais. Mudanças de horário, listas de materiais e prazos de pagamento também podem aparecer em mensagens separadas.
@@ -41,29 +43,27 @@ flowchart LR
 3. Os textos são persistidos no SQLite antes da análise.
 4. Cada análise recebe até **30 mensagens pendentes**, até **40 mensagens anteriores já processadas** e os eventos conhecidos.
 5. O Hermes retorna eventos estruturados. A aplicação valida chave, título, situação e formato da data.
-6. Eventos novos ou alterados que atendem às regras geram notificações na fila persistente.
+6. Eventos com título e data já conhecidos são ignorados, inclusive repetições no mesmo lote. Os demais são salvos e, quando atendem às regras, geram notificações na fila persistente.
 7. O Telegram recebe os alertas e, após as 21h no fuso configurado, um resumo diário.
 
 O ciclo roda a cada 30 segundos, sujeito ao tempo de processamento. As chamadas HTTP têm timeout de 180 segundos; esse intervalo não é uma garantia de entrega em tempo real.
 
 ## Alertas e resumo diário
 
-Um evento novo ou alterado gera alerta quando:
+Um evento com combinação de título e data ainda não registrada gera alerta quando:
 
 - Tem data entre hoje e os próximos **14 dias**, inclusive.
 - É marcado como urgente.
 - Está cancelado.
 
-Urgências e cancelamentos podem gerar alertas mesmo sem data. Um evento com conteúdo idêntico ao já persistido não gera outro alerta de análise.
+Urgências e cancelamentos podem gerar alertas mesmo sem data. Eventos com o mesmo título e a mesma data (`YYYY-MM-DD`, considerando ano, mês e dia) não são salvos novamente nem geram outro alerta de análise, mesmo que chave, fonte, ação, situação ou urgência tenham mudado. A comparação do título é exata; duas datas vazias também são consideradas iguais. Essa validação vale dentro do mesmo lote e após reiniciar a aplicação.
 
 Exemplo ilustrativo de notificação:
 
 ```text
 🚨 School Monitor — Reunião de pais
 Data: 2026-12-02
-Situação: confirmed
 O que fazer: Confirmar presença na reunião das 18h.
-Origem/certeza: Comunicado apresentado como oficial da escola.
 ```
 
 O resumo diário inclui a quantidade de mensagens recebidas no dia, os compromissos dos próximos 14 dias e pendências urgentes ou canceladas sem data. Eventos com data fora da janela ficam fora do resumo, mesmo quando urgentes ou cancelados. A marca do resumo é persistida para impedir uma nova geração no mesmo dia após reinício.
@@ -195,13 +195,19 @@ Evite `docker compose down -v` se precisar manter a sessão e o histórico: a op
 
 ### Portainer
 
-O arquivo `portainer-stack.yaml` usa a imagem `school-monitor:hermes` já construída no host. Antes de criar a stack, disponibilize essa imagem:
+O Portainer desta instalação está em `http://192.168.1.81:9000/`, ambiente `local` (ID `3`), stack `school-monitor` (ID `2`).
+
+O arquivo `portainer-stack.yaml` usa a imagem `school-monitor:20261127-dedup` já construída no host. Antes de criar ou atualizar a stack, disponibilize essa imagem:
 
 ```sh
-docker build -t school-monitor:hermes .
+docker build -t school-monitor:20261127-dedup .
 ```
 
 A stack espera uma rede externa chamada `hermes_default`, compartilhada com o Hermes. Ajuste o nome da rede e o endpoint à sua instalação e preencha as variáveis no Portainer.
+
+Também é possível construir a imagem pelo Portainer, em **Images → Build a new image → Upload**, enviando um arquivo tar com o Dockerfile e o código na raiz. Na atualização da stack existente, preserve as variáveis, redes e volume e deixe **Re-pull image and redeploy** desativado para usar a imagem local.
+
+A versão de 27/11/2026 inclui deduplicação por título e data e mensagens sem situação ou origem. A imagem anterior `school-monitor:hermes` foi preservada no host para rollback: basta restaurar essa referência na stack existente, sem remover o volume de dados.
 
 `HERMES_API_KEY_FILE` precisa apontar para um arquivo efetivamente montado no container; os arquivos Compose fornecidos não criam esse mount automaticamente.
 
@@ -252,6 +258,8 @@ O projeto aplica separação de responsabilidades e inversão de dependências. 
 ```
 
 A direção das dependências é **adaptadores → aplicação → domínio**. O pacote `bootstrap` conhece as implementações concretas e conecta as dependências.
+
+Logs, erros, instruções do terminal e prompts são escritos em inglês. Os avisos enviados às famílias e os textos de eventos produzidos pelo analisador continuam em português.
 
 A aplicação define três interfaces principais:
 

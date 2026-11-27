@@ -41,15 +41,15 @@ func Open(ctx context.Context, path string) (*Client, error) {
 		var failure error
 		switch event := v.(type) {
 		case *events.ClientOutdated:
-			failure = fmt.Errorf("WhatsApp recusou a versão do cliente (405)")
+			failure = fmt.Errorf("WhatsApp rejected the client version (405)")
 		case *events.ConnectFailure:
-			failure = fmt.Errorf("WhatsApp recusou a conexão (código %d)", int(event.Reason))
+			failure = fmt.Errorf("WhatsApp rejected the connection (code %d)", int(event.Reason))
 		case *events.LoggedOut:
-			failure = fmt.Errorf("sessão WhatsApp desvinculada (código %d)", int(event.Reason))
+			failure = fmt.Errorf("WhatsApp session logged out (code %d)", int(event.Reason))
 		case *events.StreamReplaced:
-			failure = fmt.Errorf("sessão WhatsApp conectada simultaneamente em outro processo")
+			failure = fmt.Errorf("WhatsApp session is connected in another process")
 		case *events.TemporaryBan:
-			failure = fmt.Errorf("WhatsApp informou restrição temporária (código %d)", int(event.Code))
+			failure = fmt.Errorf("WhatsApp reported a temporary ban (code %d)", int(event.Code))
 		}
 		if failure != nil {
 			select {
@@ -79,14 +79,14 @@ func (c *Client) Listen(ctx context.Context, group string, loc *time.Location, s
 			txt = m.Message.GetDocumentMessage().GetCaption()
 		}
 		if txt == "" {
-			txt = "[Mensagem sem texto: mídia não interpretada nesta versão]"
+			txt = "[Message without text: media is not interpreted in this version]"
 		}
 		if len([]rune(txt)) > 12000 {
-			txt = string([]rune(txt)[:12000]) + " [truncada]"
+			txt = string([]rune(txt)[:12000]) + " [truncated]"
 		}
 		e := save(ctx, domain.Message{ID: m.Info.ID, At: m.Info.Timestamp.In(loc).Format(time.RFC3339), Sender: m.Info.Sender.String(), Text: txt})
 		if e != nil {
-			log.Print("erro ao persistir mensagem: ", e)
+			log.Print("failed to persist message: ", e)
 		}
 	})
 
@@ -102,14 +102,14 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 		for item := range qr {
 			if item.Event == "code" {
-				fmt.Println("WhatsApp > Dispositivos conectados > Conectar dispositivo:")
+				fmt.Println("WhatsApp > Linked devices > Link a device:")
 				qrterminal.GenerateHalfBlock(item.Code, qrterminal.L, os.Stdout)
 			} else {
-				log.Print("vinculação: ", item.Event)
+				log.Print("pairing: ", item.Event)
 			}
 		}
 		if c.client.Store.ID == nil {
-			return fmt.Errorf("vinculação não concluída")
+			return fmt.Errorf("WhatsApp pairing did not complete")
 		}
 	} else {
 		if err := c.client.ConnectContext(ctx); err != nil {
@@ -135,10 +135,10 @@ func JoinedGroupsWhenReady(ctx context.Context, client groupClient, failures ...
 	if len(failures) > 0 {
 		failure = failures[0]
 	}
-	log.Print("Aguardando conexão autenticada do WhatsApp antes de consultar grupos...")
+	log.Print("Waiting for an authenticated WhatsApp connection before querying groups...")
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("WhatsApp não ficou pronto para consultar grupos: %w", err)
+			return nil, fmt.Errorf("WhatsApp was not ready to query groups: %w", err)
 		}
 		if client.WaitForConnection(time.Second) {
 			return client.GetJoinedGroups(ctx)
@@ -149,7 +149,7 @@ func JoinedGroupsWhenReady(ctx context.Context, client groupClient, failures ...
 		case err := <-failure:
 			return nil, err
 		case <-ctx.Done():
-			return nil, fmt.Errorf("WhatsApp não ficou pronto para consultar grupos: %w", ctx.Err())
+			return nil, fmt.Errorf("WhatsApp was not ready to query groups: %w", ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

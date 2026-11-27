@@ -41,14 +41,14 @@ func ShouldAlert(ev Event, now time.Time, loc *time.Location) bool {
 
 func (e Event) Validate(loc *time.Location) error {
 	if e.Key == "" || e.Title == "" {
-		return fmt.Errorf("evento sem chave ou título")
+		return fmt.Errorf("event is missing a key or title")
 	}
 	if e.Status != "confirmed" && e.Status != "uncertain" && e.Status != "cancelled" {
-		return fmt.Errorf("status inválido")
+		return fmt.Errorf("invalid event status")
 	}
 	if e.Date != "" {
 		if _, err := time.ParseInLocation("2006-01-02", e.Date, loc); err != nil {
-			return fmt.Errorf("data inválida na análise")
+			return fmt.Errorf("invalid event date in analysis")
 		}
 	}
 	return nil

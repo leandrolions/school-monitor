@@ -56,10 +56,10 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	old := map[string]string{}
+	type eventIdentity struct{ title, date string }
+	seen := map[eventIdentity]bool{}
 	for _, ev := range known {
-		payload, _ := json.Marshal(ev)
-		old[ev.Key] = string(payload)
+		seen[eventIdentity{title: ev.Title, date: ev.Date}] = true
 	}
 	notifications := []domain.Notification{}
 	changed := []domain.Event{}
@@ -67,14 +67,15 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 		if err := ev.Validate(a.loc); err != nil {
 			return err
 		}
-		payload, _ := json.Marshal(ev)
-		if old[ev.Key] == string(payload) {
+		identity := eventIdentity{title: ev.Title, date: ev.Date}
+		if seen[identity] {
 			continue
 		}
-		old[ev.Key] = string(payload)
+		seen[identity] = true
 		changed = append(changed, ev)
 		if domain.ShouldAlert(ev, now, a.loc) {
-			body := fmt.Sprintf("🚨 School Monitor — %s\nData: %s\nSituação: %s\nO que fazer: %s\nOrigem/certeza: %s", ev.Title, ev.Date, ev.Status, ev.Action, ev.Source)
+			payload, _ := json.Marshal(ev)
+			body := fmt.Sprintf("🚨 School Monitor — %s\nData: %s\nO que fazer: %s", ev.Title, ev.Date, ev.Action)
 			notifications = append(notifications, domain.Notification{ID: fmt.Sprintf("event-%x", sha256.Sum256(payload)), Body: body})
 		}
 	}

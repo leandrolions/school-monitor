@@ -24,7 +24,7 @@ func Post(ctx context.Context, client *http.Client, url, token string, body []by
 	}
 	res, e := client.Do(req)
 	if e != nil {
-		return nil, fmt.Errorf("falha de rede na API externa")
+		return nil, fmt.Errorf("external API network request failed")
 	}
 	defer res.Body.Close()
 	b, e := io.ReadAll(io.LimitReader(res.Body, 2<<20))
@@ -32,7 +32,7 @@ func Post(ctx context.Context, client *http.Client, url, token string, body []by
 		return nil, e
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("API externa retornou HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("external API returned HTTP %d", res.StatusCode)
 	}
 	return b, nil
 }

@@ -42,7 +42,7 @@ func (a *Monitor) Summary(ctx context.Context, now time.Time) error {
 				}
 			}
 			n++
-			fmt.Fprintf(&b, "\n• %s — %s [%s]\n%s\n%s\n", ev.Date, ev.Title, ev.Status, ev.Action, ev.Source)
+			fmt.Fprintf(&b, "\n• %s — %s\n%s\n", ev.Date, ev.Title, ev.Action)
 		}
 	}
 	if n == 0 {
