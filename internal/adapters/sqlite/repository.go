@@ -1,0 +1,142 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+
+	_ "github.com/mattn/go-sqlite3"
+
+	"school-monitor/internal/domain"
+)
+
+type Repository struct{ db *sql.DB }
+
+func New(db *sql.DB) *Repository { return &Repository{db: db} }
+func Open(path string) (*Repository, error) {
+	db, err := sql.Open("sqlite3", "file:"+path+"?_busy_timeout=5000&_journal_mode=WAL")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, at TEXT, sender TEXT, text TEXT, processed INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS events(key TEXT PRIMARY KEY,payload TEXT); CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,body TEXT,sent INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT);`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return New(db), nil
+}
+func (r *Repository) Close() error { return r.db.Close() }
+func (r *Repository) SaveMessage(ctx context.Context, m domain.Message) error {
+	_, err := r.db.ExecContext(ctx, "INSERT OR IGNORE INTO messages(id,at,sender,text) VALUES(?,?,?,?)", m.ID, m.At, m.Sender, m.Text)
+	return err
+}
+func (r *Repository) messages(ctx context.Context, query string) ([]domain.Message, error) {
+	rows, err := r.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Message{}
+	for rows.Next() {
+		var m domain.Message
+		if err = rows.Scan(&m.ID, &m.At, &m.Sender, &m.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+func (r *Repository) Pending(ctx context.Context) ([]domain.Message, error) {
+	return r.messages(ctx, "SELECT id,at,sender,text FROM messages WHERE processed=0 ORDER BY at LIMIT 30")
+}
+func (r *Repository) Previous(ctx context.Context) ([]domain.Message, error) {
+	return r.messages(ctx, "SELECT id,at,sender,text FROM (SELECT id,at,sender,text FROM messages WHERE processed=1 ORDER BY at DESC LIMIT 40) ORDER BY at")
+}
+func (r *Repository) Known(ctx context.Context) ([]domain.Event, error) {
+	rows, err := r.db.QueryContext(ctx, "SELECT payload FROM events ORDER BY key")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Event{}
+	for rows.Next() {
+		var payload string
+		if err = rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		var ev domain.Event
+		if err = json.Unmarshal([]byte(payload), &ev); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+func (r *Repository) CommitAnalysis(ctx context.Context, batch []domain.Message, events []domain.Event, notifications []domain.Notification) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, ev := range events {
+		payload, _ := json.Marshal(ev)
+		if _, err = tx.ExecContext(ctx, "INSERT INTO events(key,payload) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", ev.Key, string(payload)); err != nil {
+			return err
+		}
+	}
+	for _, n := range notifications {
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body); err != nil {
+			return err
+		}
+	}
+	for _, m := range batch {
+		if _, err = tx.ExecContext(ctx, "UPDATE messages SET processed=1 WHERE id=?", m.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+func (r *Repository) Enqueue(ctx context.Context, n domain.Notification) error {
+	_, err := r.db.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body)
+	return err
+}
+func (r *Repository) NextNotification(ctx context.Context) (*domain.Notification, error) {
+	var n domain.Notification
+	err := r.db.QueryRowContext(ctx, "SELECT id,body FROM outbox WHERE sent=0 ORDER BY rowid LIMIT 1").Scan(&n.ID, &n.Body)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return &n, err
+}
+func (r *Repository) MarkSent(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE outbox SET sent=1 WHERE id=?", id)
+	return err
+}
+func (r *Repository) SummaryDay(ctx context.Context) (string, error) {
+	var day string
+	err := r.db.QueryRowContext(ctx, "SELECT value FROM state WHERE key='summary'").Scan(&day)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return day, err
+}
+func (r *Repository) MessageCount(ctx context.Context, day string) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, "SELECT count(*) FROM messages WHERE substr(at,1,10)=?", day).Scan(&n)
+	return n, err
+}
+func (r *Repository) CommitSummary(ctx context.Context, day string, n domain.Notification) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO state(key,value) VALUES('summary',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", day); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

@@ -1,0 +1,9 @@
+.env
+data/
+school-monitor
+*.db*
+
+# Local development and installation history
+.idea/
+.DS_Store
+/VALIDATION.md

@@ -1,0 +1,27 @@
+package application
+
+import (
+	"context"
+
+	"school-monitor/internal/domain"
+)
+
+// Repository keeps analysis results and their notifications atomic.
+type Repository interface {
+	Pending(context.Context) ([]domain.Message, error)
+	Previous(context.Context) ([]domain.Message, error)
+	Known(context.Context) ([]domain.Event, error)
+	CommitAnalysis(context.Context, []domain.Message, []domain.Event, []domain.Notification) error
+	Enqueue(context.Context, domain.Notification) error
+	NextNotification(context.Context) (*domain.Notification, error)
+	MarkSent(context.Context, string) error
+	SummaryDay(context.Context) (string, error)
+	MessageCount(context.Context, string) (int, error)
+	CommitSummary(context.Context, string, domain.Notification) error
+}
+type Analyzer interface {
+	Extract(context.Context, domain.AnalysisInput) (domain.Analysis, error)
+}
+type Notifier interface {
+	Send(context.Context, string) error
+}
