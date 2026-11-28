@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -21,6 +22,9 @@ type Client struct {
 	client   *whatsmeow.Client
 	store    *sqlstore.Container
 	failures chan error
+	mu       sync.RWMutex
+	state    string
+	observer func(string)
 }
 
 func Open(ctx context.Context, path string) (*Client, error) {
@@ -37,9 +41,14 @@ func Open(ctx context.Context, path string) (*Client, error) {
 	wa := whatsmeow.NewClient(device, nil)
 
 	connectionErrors := make(chan error, 1)
+	client := &Client{client: wa, store: store, failures: connectionErrors, state: "disconnected"}
 	wa.AddEventHandler(func(v interface{}) {
 		var failure error
 		switch event := v.(type) {
+		case *events.Connected:
+			client.setState("connected")
+		case *events.Disconnected:
+			client.setState("disconnected")
 		case *events.ClientOutdated:
 			failure = fmt.Errorf("WhatsApp rejected the client version (405)")
 		case *events.ConnectFailure:
@@ -52,6 +61,7 @@ func Open(ctx context.Context, path string) (*Client, error) {
 			failure = fmt.Errorf("WhatsApp reported a temporary ban (code %d)", int(event.Code))
 		}
 		if failure != nil {
+			client.setState("disconnected")
 			select {
 			case connectionErrors <- failure:
 			default:
@@ -59,10 +69,24 @@ func Open(ctx context.Context, path string) (*Client, error) {
 		}
 	})
 
-	return &Client{client: wa, store: store, failures: connectionErrors}, nil
+	return client, nil
 }
-func (c *Client) Close() { c.client.Disconnect(); c.store.Close() }
+func (c *Client) Observe(observer func(string)) { c.mu.Lock(); c.observer = observer; c.mu.Unlock() }
+func (c *Client) setState(state string) {
+	c.mu.Lock()
+	c.state = state
+	observer := c.observer
+	c.mu.Unlock()
+	if observer != nil {
+		observer(state)
+	}
+}
+func (c *Client) State() string { c.mu.RLock(); defer c.mu.RUnlock(); return c.state }
+func (c *Client) Close()        { c.client.Disconnect(); c.store.Close() }
 func (c *Client) Listen(ctx context.Context, group string, loc *time.Location, save func(context.Context, domain.Message) error) {
+	c.ListenDynamic(ctx, group, func() *time.Location { return loc }, save)
+}
+func (c *Client) ListenDynamic(ctx context.Context, group string, location func() *time.Location, save func(context.Context, domain.Message) error) {
 	c.client.AddEventHandler(func(v interface{}) {
 		m, ok := v.(*events.Message)
 		if !ok || m.Info.Chat.String() != group || m.Info.IsFromMe {
@@ -84,7 +108,7 @@ func (c *Client) Listen(ctx context.Context, group string, loc *time.Location, s
 		if len([]rune(txt)) > 12000 {
 			txt = string([]rune(txt)[:12000]) + " [truncated]"
 		}
-		e := save(ctx, domain.Message{ID: m.Info.ID, At: m.Info.Timestamp.In(loc).Format(time.RFC3339), Sender: m.Info.Sender.String(), Text: txt})
+		e := save(ctx, domain.Message{ID: m.Info.ID, At: m.Info.Timestamp.In(location()).Format(time.RFC3339), Sender: m.Info.Sender.String(), Text: txt})
 		if e != nil {
 			log.Print("failed to persist message: ", e)
 		}

@@ -1,5 +1,12 @@
-.env
+.env*
 data
 .git
 *.zip
 *.db*
+.agents
+.codex
+.idea
+node_modules
+*.pem
+*.key
+school-monitor

@@ -1,0 +1,45 @@
+# Reference Compose file. When updating the existing Portainer stack, preserve
+# its current integration environment values and add only the backoffice
+# settings and port mapping; do not replace existing values with empty defaults.
+services:
+  monitor:
+    image: school-monitor:20261127-backoffice-v2
+    command: ["monitor"]
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    ports:
+      - "192.168.1.81:8088:8080"
+    environment:
+      DATA_DIR: /data
+      TZ: America/Argentina/Buenos_Aires
+      GROUP_NAME: "3* Grado A"
+      GROUP_JID: "${GROUP_JID:-}"
+      TELEGRAM_TOKEN: "${TELEGRAM_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+      HERMES_BASE_URL: "${HERMES_BASE_URL:-http://hermes:8642/v1}"
+      HERMES_MODEL: "${HERMES_MODEL:-hermes-agent}"
+      HERMES_API_KEY: "${HERMES_API_KEY:-}"
+      HERMES_API_KEY_FILE: "${HERMES_API_KEY_FILE:-}"
+      ALLOW_EXTERNAL_PROCESSING: "${ALLOW_EXTERNAL_PROCESSING:-no}"
+      BACKOFFICE_ENABLED: "yes"
+      BACKOFFICE_ADDR: "0.0.0.0:8080"
+      BACKOFFICE_ALLOW_HTTP: "yes"
+      BACKOFFICE_ADMIN_PASSWORD_HASH: "${BACKOFFICE_ADMIN_PASSWORD_HASH:?Set the administrator password hash}"
+      BACKOFFICE_SESSION_SECRET: "${BACKOFFICE_SESSION_SECRET:?Set a random session secret}"
+    networks:
+      - default
+      - hermes
+    volumes:
+      - monitor-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+volumes:
+  monitor-data:
+networks:
+  hermes:
+    external: true
+    name: hermes_default

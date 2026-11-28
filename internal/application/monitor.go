@@ -11,30 +11,56 @@ import (
 )
 
 type Monitor struct {
-	repo      Repository
-	analyzer  Analyzer
-	notifier  Notifier
-	loc       *time.Location
-	groupName string
+	repo          Repository
+	analyzer      Analyzer
+	notifier      Notifier
+	loc           *time.Location
+	groupName     string
+	settings      domain.Settings
+	tracking      bool
+	model, prompt string
 }
 
 func New(repo Repository, analyzer Analyzer, notifier Notifier, loc *time.Location, groupName string) *Monitor {
-	return &Monitor{repo: repo, analyzer: analyzer, notifier: notifier, loc: loc, groupName: groupName}
+	return &Monitor{repo: repo, analyzer: analyzer, notifier: notifier, loc: loc, groupName: groupName, settings: domain.DefaultSettings(groupName, loc.String())}
+}
+func (a *Monitor) WithSettings(s domain.Settings) *Monitor {
+	copy := *a
+	copy.settings = s
+	copy.loc = s.Location()
+	copy.groupName = s.GroupDisplayName
+	return &copy
+}
+func (a *Monitor) WithTracking(model, prompt string) *Monitor {
+	copy := *a
+	copy.tracking = true
+	copy.model = model
+	copy.prompt = prompt
+	return &copy
 }
 func (a *Monitor) Enqueue(ctx context.Context, id, body string) error {
 	return a.repo.Enqueue(ctx, domain.Notification{ID: id, Body: body})
 }
 func (a *Monitor) Cycle(ctx context.Context, now time.Time) error {
-	if err := a.flush(ctx); err != nil {
-		return err
+	if a.settings.DeliveryEnabled {
+		if err := a.flush(ctx); err != nil {
+			return err
+		}
 	}
-	if err := a.Analyze(ctx, now); err != nil {
-		return err
+	if a.settings.AnalysisEnabled {
+		if err := a.Analyze(ctx, now); err != nil {
+			return err
+		}
 	}
-	if err := a.Summary(ctx, now); err != nil {
-		return err
+	if a.settings.SummaryEnabled {
+		if err := a.Summary(ctx, now); err != nil {
+			return err
+		}
 	}
-	return a.flush(ctx)
+	if a.settings.DeliveryEnabled {
+		return a.flush(ctx)
+	}
+	return nil
 }
 func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	batch, err := a.repo.Pending(ctx)
@@ -52,9 +78,34 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	result, err := a.analyzer.Extract(ctx, domain.AnalysisInput{Now: now.Format(time.RFC3339), Previous: previous, NewMessages: batch, KnownEvents: known})
+	input := domain.AnalysisInput{Timezone: a.settings.Timezone, Now: now.In(a.loc).Format(time.RFC3339), Previous: previous, NewMessages: batch, KnownEvents: known}
+	var runID int64
+	var tracker AnalysisTracker
+	decisions := []domain.AnalysisDecision{}
+	if a.tracking {
+		var ok bool
+		tracker, ok = a.repo.(AnalysisTracker)
+		if !ok {
+			return fmt.Errorf("analysis tracking is not supported")
+		}
+		runID, err = tracker.BeginAnalysis(ctx, domain.AnalysisRecord{StartedAt: now.UTC().Format(time.RFC3339Nano), Input: input, SettingsRevision: a.settings.Revision, Model: a.model, Prompt: a.prompt, PromptVersion: fmt.Sprintf("%x", sha256.Sum256([]byte(a.prompt)))})
+		if err != nil {
+			return err
+		}
+	}
+	fail := func(cause error, state string) error {
+		if tracker != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if e := tracker.FailAnalysis(cleanup, runID, state, SafeError(cause), decisions); e != nil {
+				return fmt.Errorf("record analysis failure: %w", e)
+			}
+		}
+		return cause
+	}
+	result, err := a.analyzer.Extract(ctx, input)
 	if err != nil {
-		return err
+		return fail(err, "failed")
 	}
 	type eventIdentity struct{ title, date string }
 	seen := map[eventIdentity]bool{}
@@ -65,19 +116,28 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	changed := []domain.Event{}
 	for _, ev := range result.Events {
 		if err := ev.Validate(a.loc); err != nil {
-			return err
+			decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "rejected", Reason: "invalid_event"})
+			return fail(err, "invalid")
 		}
 		identity := eventIdentity{title: ev.Title, date: ev.Date}
 		if seen[identity] {
+			decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "ignored", Reason: "duplicate_title_and_date"})
 			continue
 		}
 		seen[identity] = true
+		decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "accepted", Reason: "new_title_and_date"})
 		changed = append(changed, ev)
-		if domain.ShouldAlert(ev, now, a.loc) {
+		if a.settings.EventAlertsEnabled && domain.ShouldAlertWithin(ev, now, a.loc, a.settings.AlertWindowDays) {
 			payload, _ := json.Marshal(ev)
 			body := fmt.Sprintf("🚨 School Monitor — %s\nData: %s\nO que fazer: %s", ev.Title, ev.Date, ev.Action)
-			notifications = append(notifications, domain.Notification{ID: fmt.Sprintf("event-%x", sha256.Sum256(payload)), Body: body})
+			notifications = append(notifications, domain.Notification{ID: fmt.Sprintf("event-%x", sha256.Sum256(payload)), Body: body, EventKey: ev.Key})
 		}
+	}
+	if tracker != nil {
+		if err = tracker.CommitTrackedAnalysis(ctx, runID, batch, changed, notifications, decisions); err != nil {
+			return fail(err, "failed")
+		}
+		return nil
 	}
 	return a.repo.CommitAnalysis(ctx, batch, changed, notifications)
 }
@@ -90,11 +150,55 @@ func (a *Monitor) flush(ctx context.Context) error {
 		if item == nil {
 			return nil
 		}
-		if err = a.notifier.Send(ctx, item.Body); err != nil {
-			return err
-		}
-		if err = a.repo.MarkSent(ctx, item.ID); err != nil {
+		if err = a.deliver(ctx, item); err != nil {
 			return err
 		}
 	}
+}
+
+func (a *Monitor) deliver(ctx context.Context, item *domain.Notification) error {
+	if !a.settings.DeliveryEnabled {
+		return ErrDisabled
+	}
+	if a.notifier == nil {
+		return ErrDisabled
+	}
+	if a.tracking {
+		tracker, ok := a.repo.(DeliveryTracker)
+		if !ok {
+			return fmt.Errorf("delivery tracking is not supported")
+		}
+		attempt, err := tracker.BeginDelivery(ctx, item.ID)
+		if err != nil {
+			return err
+		}
+		err = a.notifier.Send(ctx, item.Body)
+		state := "sent"
+		if err != nil {
+			state = "failed"
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if e := tracker.FinishDelivery(cleanup, attempt, item.ID, state, SafeError(err)); e != nil {
+			return e
+		}
+		return err
+	}
+	if err := a.notifier.Send(ctx, item.Body); err != nil {
+		return err
+	}
+	return a.repo.MarkSent(ctx, item.ID)
+}
+func (a *Monitor) Retry(ctx context.Context, id string) error {
+	reader, ok := a.repo.(interface {
+		PendingNotification(context.Context, string) (*domain.Notification, error)
+	})
+	if !ok {
+		return ErrDisabled
+	}
+	n, err := reader.PendingNotification(ctx, id)
+	if err != nil {
+		return err
+	}
+	return a.deliver(ctx, n)
 }

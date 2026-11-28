@@ -10,7 +10,10 @@ import (
 	"school-monitor/internal/domain"
 )
 
-type Repository struct{ db *sql.DB }
+type Repository struct {
+	db       *sql.DB
+	migrated bool
+}
 
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
 func Open(path string) (*Repository, error) {
@@ -24,7 +27,12 @@ func Open(path string) (*Repository, error) {
 		db.Close()
 		return nil, err
 	}
-	return New(db), nil
+	r := New(db)
+	if err = r.Migrate(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return r, nil
 }
 func (r *Repository) Close() error { return r.db.Close() }
 func (r *Repository) SaveMessage(ctx context.Context, m domain.Message) error {
@@ -74,6 +82,9 @@ func (r *Repository) Known(ctx context.Context) ([]domain.Event, error) {
 	return out, rows.Err()
 }
 func (r *Repository) CommitAnalysis(ctx context.Context, batch []domain.Message, events []domain.Event, notifications []domain.Notification) error {
+	return r.commitAnalysis(ctx, 0, batch, events, notifications, nil)
+}
+func (r *Repository) commitAnalysis(ctx context.Context, runID int64, batch []domain.Message, events []domain.Event, notifications []domain.Notification, decisions []domain.AnalysisDecision) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -84,10 +95,20 @@ func (r *Repository) CommitAnalysis(ctx context.Context, batch []domain.Message,
 		if _, err = tx.ExecContext(ctx, "INSERT INTO events(key,payload) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", ev.Key, string(payload)); err != nil {
 			return err
 		}
+		if runID > 0 {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO event_revisions(event_key,run_id,payload,created_at) VALUES(?,?,?,?)`, ev.Key, runID, string(payload), timestamp()); err != nil {
+				return err
+			}
+		}
 	}
 	for _, n := range notifications {
 		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body); err != nil {
 			return err
+		}
+		if runID > 0 {
+			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_meta(id,event_key,run_id,created_at) VALUES(?,?,?,?)`, n.ID, n.EventKey, runID, timestamp()); err != nil {
+				return err
+			}
 		}
 	}
 	for _, m := range batch {
@@ -95,11 +116,28 @@ func (r *Repository) CommitAnalysis(ctx context.Context, batch []domain.Message,
 			return err
 		}
 	}
+	if runID > 0 {
+		if _, err = tx.ExecContext(ctx, `UPDATE analysis_runs SET state='completed',decisions=?,finished_at=? WHERE id=?`, encode(decisions), timestamp(), runID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 func (r *Repository) Enqueue(ctx context.Context, n domain.Notification) error {
-	_, err := r.db.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body)
-	return err
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body); err != nil {
+		return err
+	}
+	if r.migrated {
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_meta(id,created_at) VALUES(?,?)`, n.ID, timestamp()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (r *Repository) NextNotification(ctx context.Context) (*domain.Notification, error) {
 	var n domain.Notification
@@ -134,6 +172,11 @@ func (r *Repository) CommitSummary(ctx context.Context, day string, n domain.Not
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body); err != nil {
 		return err
+	}
+	if r.migrated {
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_meta(id,created_at) VALUES(?,?)`, n.ID, timestamp()); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO state(key,value) VALUES('summary',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", day); err != nil {
 		return err

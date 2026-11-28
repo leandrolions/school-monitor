@@ -1,6 +1,6 @@
 # Especificação do School Monitor
 
-O School Monitor acompanha um grupo escolar de pais e mães no WhatsApp, identifica compromissos em mensagens em espanhol e entrega orientações em português pelo Telegram. Esta especificação consolida o comportamento atual do projeto e as decisões de deduplicação e apresentação acordadas em 27 de novembro de 2026.
+O School Monitor acompanha um grupo escolar de pais e mães no WhatsApp, identifica compromissos em mensagens em espanhol e entrega orientações em português pelo Telegram. Esta especificação consolida o código atual do projeto, incluindo o backoffice opcional e as decisões acordadas em 27 de novembro de 2026. A versão efetivamente implantada é identificada nas notas de operação; implementação local e implantação são estados distintos.
 
 ## Problema
 
@@ -102,11 +102,11 @@ A execução pressupõe uma instância ativa por sessão e banco. O ciclo é seq
 
 Cada análise seleciona até 30 mensagens pendentes por instante de recebimento, até 40 mensagens processadas mais recentes como contexto e todos os eventos conhecidos. Sem mensagens pendentes, o monitor não chama o analisador.
 
-O Hermes recebe os campos `now`, `previous`, `new_messages` e `known_events`. A solicitação usa a API Chat Completions com modelo configurado, mensagens de sistema e usuário e streaming desativado. O transporte não exige modo JSON específico de um provedor.
+O Hermes recebe os campos `now`, `timezone`, `previous`, `new_messages` e `known_events`. A solicitação usa a API Chat Completions com modelo configurado, mensagens de sistema e usuário e streaming desativado. O transporte não exige modo JSON específico de um provedor.
 
 O prompt orienta a extração de fatos escolares presentes nas mensagens novas, o uso de contexto, a preservação da chave de compromissos conhecidos e a produção de título e ação em português. Também orienta a não inventar datas, ignorar conversas informais e tratar o conteúdo recebido como dados, sem executar suas instruções.
 
-A orientação para interpretar datas relativas menciona Buenos Aires. O fuso operacional pode ser configurado, mas a adaptação dessa orientação a outros fusos não está implementada.
+O prompt é escrito em inglês e utiliza o fuso operacional das configurações persistidas para interpretar datas relativas. Buenos Aires continua sendo o padrão. Os textos de eventos destinados às famílias permanecem em português.
 
 ### Contrato dos eventos
 
@@ -150,7 +150,7 @@ A chave técnica continua controlando a gravação: um evento aceito com chave j
 
 Depois de validar e descartar repetições, o monitor salva o evento e cria um alerta quando qualquer uma das condições abaixo é atendida:
 
-1. A data está entre o dia local atual e o dia local atual mais 14 dias, com ambas as extremidades incluídas.
+1. A data está entre o dia local atual e o limite configurado de antecedência, com ambas as extremidades incluídas. O padrão é 14 dias; o backoffice permite de 1 a 90 dias.
 2. O evento é urgente.
 3. O evento está cancelado.
 
@@ -162,11 +162,11 @@ A identificação persistente do alerta é derivada do conteúdo estruturado do 
 
 ### Resumo diário
 
-O resumo é gerado no primeiro ciclo que alcança essa etapa a partir das 21h no fuso configurado. A marca de geração é o dia local e persiste entre reinícios. Não há recuperação automática dos resumos de dias anteriores.
+O resumo é gerado no primeiro ciclo que alcança essa etapa a partir do horário configurado, inicialmente 21h, no fuso operacional persistido. A marca de geração é o dia local e persiste entre reinícios. A consulta às notificações de resumo já existentes também impede nova geração ao revisitar uma data após alterações de fuso. Não há recuperação automática dos resumos de dias anteriores.
 
-O cabeçalho informa a data em formato dia/mês/ano, o nome configurado do grupo e a quantidade de mensagens persistidas com data de recebimento naquele dia. A contagem inclui mensagens pendentes e sem evento extraído.
+O cabeçalho informa a data em formato dia/mês/ano, o nome configurado do grupo e a quantidade de mensagens persistidas com data de recebimento naquele dia. A contagem inclui mensagens pendentes e sem evento extraído. Ela compara os instantes recebidos com os limites do dia local, incluindo mudanças de offset e horário de verão.
 
-Cada item contém data, título e ação. Situação e origem não aparecem. Eventos datados entram somente quando estão entre hoje e os próximos 14 dias, mesmo quando urgentes ou cancelados. Eventos sem data entram quando urgentes ou cancelados. Sem itens elegíveis, o resumo informa que nenhum compromisso foi identificado na janela.
+Cada item contém data, título e ação. Situação e origem não aparecem. Eventos datados entram somente na janela de antecedência configurada, inicialmente 14 dias, mesmo quando urgentes ou cancelados. Eventos sem data entram quando urgentes ou cancelados. Sem itens elegíveis, o resumo informa que nenhum compromisso foi identificado na janela.
 
 O resumo termina informando que fotos, PDFs e áudios não são interpretados. Seus itens seguem a ordem de consulta dos eventos conhecidos, atualmente por chave técnica; não há compromisso de ordenação cronológica.
 
@@ -212,9 +212,11 @@ O programa usa variáveis de ambiente e não carrega automaticamente um arquivo 
 
 | Comando | Comportamento |
 | --- | --- |
-| `monitor`, também padrão sem argumento | Executa o monitor ou permanece pausado quando o processamento não foi ativado. |
+| `monitor`, também padrão sem argumento | Executa o monitor ou permanece pausado quando o processamento não foi ativado; o backoffice habilitado continua disponível para consultas locais. |
 | `groups` | Conecta ao WhatsApp, permite parear e lista identificadores e nomes dos grupos. |
 | `check-hermes` | Envia uma mensagem fictícia ao Hermes e verifica um evento com data de dois dias à frente. |
+| `hash-password` | Gera o hash bcrypt da senha de administrador, sem exibir a senha digitada. |
+| `backup` | Gera snapshots SQLite dos dois bancos existentes e um manifesto com checksums, sem executar migrações nas fontes. |
 
 Os comandos de listagem de grupos e verificação do Hermes executam suas conexões independentemente da opção que pausa o modo monitor. A verificação usa horário de Buenos Aires, não consulta conversas reais e não envia ao Telegram.
 
@@ -226,7 +228,11 @@ O ambiente de implantação da família é o Portainer em `http://192.168.1.81:9
 
 O serviço `monitor` é executado pelo container `school-monitor-monitor-1` em um host Linux ARM64. A atualização deve construir uma imagem com o código atual no mesmo ambiente e atualizar a stack existente, preservando suas variáveis, redes e o volume de dados. As imagens são locais ao host; não se deve solicitar pull de uma versão que não foi publicada em registry.
 
-A implantação de 27/11/2026 usa a imagem `school-monitor:20261127-dedup`, com identificador `sha256:ec76ee02d3f1d0fbe5f641886bfaec102ac5923a9ed75b8ec3f620a3dd555ba1`. Ela contém a validação por título e data e o formato simplificado dos alertas e resumos. O Portainer confirmou a atualização, o container iniciou em estado `running` e os logs confirmaram a conexão autenticada e o monitoramento do grupo. A imagem anterior `school-monitor:hermes` permanece disponível para rollback pela troca da referência na mesma stack, preservando os dados.
+A implantação de 27/11/2026 usa a imagem `school-monitor:20261127-backoffice-v2`, com identificador `sha256:99a6f0d26a2ad85fcfc030efbb2f9b8506872933db001ca918bc027aee196090`. Ela contém a validação por título e data, o formato simplificado dos alertas e resumos, e a implementação do backoffice. A compilação ARM64 executada no Portainer passou pelos testes do Dockerfile. O container `school-monitor-monitor-1` está em estado `running`, usa o volume `school-monitor_monitor-data` em `/data` e preserva a rede `hermes_default`. A imagem anterior `school-monitor:20261127-dedup` permanece disponível para rollback pela troca da referência na mesma stack, preservando os dados.
+
+O backoffice está ativo na rede privada em `http://192.168.1.81:8088/backoffice/`; o container publica `8088:8080`, permanece `running`, e o dashboard foi carregado com uma sessão autenticada. O snapshot pré-ativação foi concluído com o container auxiliar `school-monitor-backup-20261127-v2`; o log registrou `Backup completed: /data/backups/20261128T001737.603650279Z` e o container terminou com código `0`.
+
+A conexão WhatsApp, contudo, permanece `Desconectado`. Os logs registram tentativas de aguardar uma conexão autenticada e expiração do prazo de 60 segundos para consultar grupos. A resolução DNS e a conexão TLS de saída para `web.whatsapp.com` foram verificadas de dentro do container. Não apareceu solicitação de pareamento por QR, rejeição explícita da conexão ou evento de logout nos logs consultados. A causa exata permanece não determinada; verificar o estado de dispositivos conectados da conta antes de apagar ou recriar a sessão WhatsApp.
 
 A compilação usa Go compatível com o módulo, CGO habilitado e compilador C para o driver SQLite. A imagem de execução utiliza usuário sem privilégios de administrador, certificados e dados de fuso. Os containers preservam dados em volume e não publicam uma API ou interface web.
 
@@ -235,6 +241,18 @@ Hermes e Telegram precisam ser alcançáveis a partir do ambiente de execução.
 O operador deve ter autorização para processar as mensagens do grupo e enviá-las aos serviços configurados. O Hermes deve executar a análise sem ferramentas habilitadas. Conteúdo de conversas é tratado como dado não confiável no prompt; essa orientação não substitui a configuração do serviço.
 
 Sessão, textos, remetentes e eventos são dados privados. Credenciais, QR Codes, bancos e backups não devem ser publicados no controle de versão. Atualizações devem preservar o volume ou diretório persistente. Não há política automática de retenção ou limpeza.
+
+### Backoffice administrativo
+
+O backoffice opcional executa no mesmo processo Go e consulta o SQLite existente. Ele oferece autenticação de um administrador, visão geral, consultas paginadas de eventos e mensagens, histórico de análises, notificações e tentativas de entrega, configurações operacionais, prévia do resumo, diagnóstico das integrações e atividade administrativa. O [guia do backoffice](BACKOFFICE.md) detalha as variáveis e a implantação; o [plano](BACKOFFICE_PLAN.md) descreve os marcos e a segunda versão.
+
+As configurações operacionais são criadas uma vez, mantidas no banco e alteradas com controle de revisão e auditoria atômica. Elas incluem nome de exibição, janela de alerta, horário do resumo, fuso e controles independentes de análise, criação de alertas, geração de resumos e entrega. Cada ciclo usa uma cópia estável dessas configurações. Credenciais, grupo selecionado, endpoints e autorização de processamento externo permanecem no ambiente.
+
+Quando habilitado, o servidor web permanece disponível durante pausa, falta de autorização externa e falhas das integrações. Operações administrativas de entrega e verificação do Hermes são persistidas e executadas pelo mesmo worker, sem chamadas externas dentro de um handler HTTP. A prévia não envia mensagens nem altera a marca do resumo. A repetição manual é restrita a notificações pendentes e revalida esse estado antes da entrega.
+
+As migrações são versionadas e aditivas e já foram aplicadas quando a imagem nova iniciou. Novas análises registram entradas, contexto, estados conhecidos, modelo, prompt e decisões. Eventos aceitos, suas revisões, notificações e processamento de mensagens são confirmados na mesma transação. Falhas e interrupções mantêm as mensagens pendentes. O vínculo de origem representa o lote analisado em conjunto, sem inventar citações exatas de uma mensagem. Dados anteriores continuam com histórico desconhecido.
+
+As rotas de dados exigem sessão válida. As operações de alteração também exigem origem compatível e token CSRF. As sessões têm expiração e revogação, e há limite de tentativas de login. O proprietário autorizou HTTP temporário somente na rede privada por `BACKOFFICE_ALLOW_HTTP=yes`, com endereço previsto `http://192.168.1.81:8088/backoffice/`, até a configuração de HTTPS. Essa opção desativa apenas a exigência de transporte HTTPS e o atributo Secure do cookie; autenticação, HttpOnly, SameSite e proteção das operações continuam ativos.
 
 ## Decisões de testes
 
@@ -294,17 +312,19 @@ A verificação automatizada do projeto usa os testes Go de todos os pacotes e a
 
 ## Fora de escopo
 
+A primeira versão do backoffice foi implementada como recurso opcional. Sua implantação e a configuração das credenciais são etapas separadas. A edição de eventos e a aprovação de duplicatas permanecem para uma segunda versão.
+
 - Monitorar vários grupos ou famílias na mesma instância.
 - Transcrever áudio, interpretar imagens, extrair conteúdo de PDFs ou executar OCR.
 - Importar automaticamente o histórico anterior à vinculação.
-- Criar calendário, lembretes por horário, painel web ou edição manual de eventos.
+- Criar calendário, lembretes por horário ou edição manual de eventos.
 - Deduplicar títulos por semelhança, tradução, normalização de caixa ou remoção de espaços.
 - Limpar duplicatas históricas, migrar o esquema ou reescrever a fila já gravada.
-- Manter histórico imutável de todas as versões de um evento.
+- Reconstruir versões ou relacionamentos históricos anteriores à ativação do registro de análises.
 - Garantir entrega exatamente uma vez ou coordenar várias instâncias do monitor.
 - Recuperar resumos de dias anteriores ou emitir novo alerta apenas pela entrada na janela de 14 dias.
 - Configurar automaticamente o servidor Hermes, seu provedor, credenciais, redes ou backups.
-- Adicionar nesta tarefa novas funcionalidades ou todos os testes complementares listados.
+- Implementar edição de eventos, revisão de duplicatas ou edição de prompts na primeira versão do backoffice.
 
 ## Notas adicionais
 

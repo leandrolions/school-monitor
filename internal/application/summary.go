@@ -10,7 +10,8 @@ import (
 )
 
 func (a *Monitor) Summary(ctx context.Context, now time.Time) error {
-	if now.Hour() < 21 {
+	now = now.In(a.loc)
+	if !a.settings.SummaryEnabled || now.Format("15:04") < a.settings.SummaryTime {
 		return nil
 	}
 	day := now.Format("2006-01-02")
@@ -21,26 +22,65 @@ func (a *Monitor) Summary(ctx context.Context, now time.Time) error {
 	if last == day {
 		return nil
 	}
-	known, err := a.repo.Known(ctx)
+	if reader, ok := a.repo.(interface {
+		SummaryExists(context.Context, string) (bool, error)
+	}); ok {
+		exists, e := reader.SummaryExists(ctx, day)
+		if e != nil {
+			return e
+		}
+		if exists {
+			return nil
+		}
+	}
+	body, err := SummaryBody(ctx, a.repo, a.settings, now)
 	if err != nil {
 		return err
 	}
-	count, err := a.repo.MessageCount(ctx, day)
+	return a.repo.CommitSummary(ctx, day, domain.Notification{ID: "summary-" + day, Body: body})
+}
+
+func summaryEligible(ev domain.Event, now time.Time, s domain.Settings) bool {
+	loc := s.Location()
+	now = now.In(loc)
+	if !domain.ShouldAlertWithin(ev, now, loc, s.AlertWindowDays) {
+		return false
+	}
+	if ev.Date == "" {
+		return true
+	}
+	d, err := time.ParseInLocation("2006-01-02", ev.Date, loc)
 	if err != nil {
-		return err
+		return false
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	return !d.Before(today) && !d.After(today.AddDate(0, 0, s.AlertWindowDays))
+}
+
+func SummaryBody(ctx context.Context, repo Repository, s domain.Settings, now time.Time) (string, error) {
+	now = now.In(s.Location())
+	day := now.Format("2006-01-02")
+	known, err := repo.Known(ctx)
+	if err != nil {
+		return "", err
+	}
+	var count int
+	if counter, ok := repo.(interface {
+		MessageCountBetween(context.Context, time.Time, time.Time) (int, error)
+	}); ok {
+		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.Location())
+		count, err = counter.MessageCountBetween(ctx, start, start.AddDate(0, 0, 1))
+	} else {
+		count, err = repo.MessageCount(ctx, day)
+	}
+	if err != nil {
+		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "📋 RESUMO ESCOLAR — %s\nGrupo: %s\nMensagens recebidas hoje: %d\n\nPróximos 14 dias / pendências:\n", now.Format("02/01/2006"), a.groupName, count)
+	fmt.Fprintf(&b, "📋 RESUMO ESCOLAR — %s\nGrupo: %s\nMensagens recebidas hoje: %d\n\nPróximos %d dias / pendências:\n", now.Format("02/01/2006"), s.GroupDisplayName, count, s.AlertWindowDays)
 	n := 0
 	for _, ev := range known {
-		if domain.ShouldAlert(ev, now, a.loc) {
-			if ev.Date != "" {
-				d, _ := time.ParseInLocation("2006-01-02", ev.Date, a.loc)
-				today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, a.loc)
-				if d.Before(today) || d.After(today.AddDate(0, 0, 14)) {
-					continue
-				}
-			}
+		if summaryEligible(ev, now, s) {
 			n++
 			fmt.Fprintf(&b, "\n• %s — %s\n%s\n", ev.Date, ev.Title, ev.Action)
 		}
@@ -49,5 +89,5 @@ func (a *Monitor) Summary(ctx context.Context, now time.Time) error {
 		b.WriteString("Nenhum compromisso identificado na janela.\n")
 	}
 	b.WriteString("\nFotos, PDFs e áudios não são interpretados; consulte o grupo para esses conteúdos.")
-	return a.repo.CommitSummary(ctx, day, domain.Notification{ID: "summary-" + day, Body: b.String()})
+	return b.String(), nil
 }

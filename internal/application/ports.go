@@ -25,3 +25,13 @@ type Analyzer interface {
 type Notifier interface {
 	Send(context.Context, string) error
 }
+
+type AnalysisTracker interface {
+	BeginAnalysis(context.Context, domain.AnalysisRecord) (int64, error)
+	FailAnalysis(context.Context, int64, string, string, []domain.AnalysisDecision) error
+	CommitTrackedAnalysis(context.Context, int64, []domain.Message, []domain.Event, []domain.Notification, []domain.AnalysisDecision) error
+}
+type DeliveryTracker interface {
+	BeginDelivery(context.Context, string) (int64, error)
+	FinishDelivery(context.Context, int64, string, string, string) error
+}

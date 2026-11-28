@@ -25,6 +25,10 @@ type Analysis struct {
 }
 
 func ShouldAlert(ev Event, now time.Time, loc *time.Location) bool {
+	return ShouldAlertWithin(ev, now, loc, 14)
+}
+
+func ShouldAlertWithin(ev Event, now time.Time, loc *time.Location, days int) bool {
 	if ev.Urgent || ev.Status == "cancelled" {
 		return true
 	}
@@ -35,8 +39,9 @@ func ShouldAlert(ev Event, now time.Time, loc *time.Location) bool {
 	if e != nil {
 		return false
 	}
+	now = now.In(loc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	return !d.Before(today) && !d.After(today.AddDate(0, 0, 14))
+	return !d.Before(today) && !d.After(today.AddDate(0, 0, days))
 }
 
 func (e Event) Validate(loc *time.Location) error {
@@ -54,8 +59,12 @@ func (e Event) Validate(loc *time.Location) error {
 	return nil
 }
 
-type Notification struct{ ID, Body string }
+type Notification struct {
+	ID, Body string
+	EventKey string `json:"event_key,omitempty"`
+}
 type AnalysisInput struct {
+	Timezone    string    `json:"timezone,omitempty"`
 	Now         string    `json:"now"`
 	Previous    []Message `json:"previous"`
 	NewMessages []Message `json:"new_messages"`

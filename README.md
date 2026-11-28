@@ -8,6 +8,10 @@ O foco atual são grupos escolares argentinos com mensagens em espanhol. As inte
 
 A [especificação completa do projeto](SPEC.md) reúne as regras de negócio, os contratos, os critérios de aceitação e os limites do comportamento atual.
 
+O [plano do backoffice](BACKOFFICE_PLAN.md) descreve a evolução prevista para consultas, configurações e controle operacional pela interface web.
+
+O backoffice foi implementado nesta versão do código. Consulte o [guia de configuração e implantação](BACKOFFICE.md) para habilitar o painel autenticado, preparar as credenciais, fazer backup e atualizar a stack existente.
+
 ## Para que serve
 
 Em um grupo escolar, um aviso sobre uma reunião pode ficar entre dezenas de respostas, agradecimentos e conversas informais. Mudanças de horário, listas de materiais e prazos de pagamento também podem aparecer em mensagens separadas.
@@ -197,13 +201,9 @@ Evite `docker compose down -v` se precisar manter a sessão e o histórico: a op
 
 O Portainer desta instalação está em `http://192.168.1.81:9000/`, ambiente `local` (ID `3`), stack `school-monitor` (ID `2`).
 
-O arquivo `portainer-stack.yaml` usa a imagem `school-monitor:20261127-dedup` já construída no host. Antes de criar ou atualizar a stack, disponibilize essa imagem:
+O arquivo `portainer-stack.yaml` mantém a configuração anterior com a imagem `school-monitor:20261127-dedup` e pode ser usado para rollback. A stack de produção executa `school-monitor:20261127-backoffice-v2`; o backoffice está acessível na rede privada em `http://192.168.1.81:8088/backoffice/`. No momento, o painel reporta o WhatsApp desconectado; consulte `BACKOFFICE.md` para o estado da validação e diagnóstico.
 
-```sh
-docker build -t school-monitor:20261127-dedup .
-```
-
-A stack espera uma rede externa chamada `hermes_default`, compartilhada com o Hermes. Ajuste o nome da rede e o endpoint à sua instalação e preencha as variáveis no Portainer.
+A stack espera uma rede externa chamada `hermes_default`, compartilhada com o Hermes. A configuração de referência do backoffice está em `portainer-backoffice-stack.yaml`. Para atualizar a stack existente, mantenha seus valores de integração atuais, volume e redes; adicione o mapeamento de `192.168.1.81:8088` para `8080`, habilite o backoffice e configure os dois segredos diretamente no Portainer. O snapshot anterior à ativação está em `/data/backups/20261128T001737.603650279Z/` no volume da stack. Consulte `BACKOFFICE.md` para o estado atual da conexão WhatsApp.
 
 Também é possível construir a imagem pelo Portainer, em **Images → Build a new image → Upload**, enviando um arquivo tar com o Dockerfile e o código na raiz. Na atualização da stack existente, preserve as variáveis, redes e volume e deixe **Re-pull image and redeploy** desativado para usar a imagem local.
 
@@ -311,7 +311,7 @@ A cobertura funcional inclui janela de 14 dias, urgências e cancelamentos, espe
 - Mensagens com mais de 12.000 caracteres Unicode são truncadas antes de serem persistidas.
 - Não há busca automática do histórico anterior à vinculação.
 - Não há limpeza automática do histórico nem política de retenção configurável.
-- Não há interface web, calendário ou criação automática de lembretes por horário.
+- O backoffice web é opcional e precisa ser habilitado com autenticação; não há calendário ou criação automática de lembretes por horário.
 - Eventos já conhecidos não geram um novo alerta apenas porque entraram na janela de 14 dias; podem aparecer no resumo diário.
 - A precisão da extração depende do Hermes e do contexto disponível.
 
