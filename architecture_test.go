@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ func TestMonitorDeduplicatesEventsByTitleAndDate(t *testing.T) {
 		{"different action", func(e *domain.Event) { e.Action = "Confirmar presença" }, 1},
 		{"different status", func(e *domain.Event) { e.Status = "cancelled" }, 1},
 		{"different urgency", func(e *domain.Event) { e.Urgent = true }, 1},
+		{"renamed commitment", func(e *domain.Event) { e.Title = "Encontro de responsáveis" }, 1},
 		{"different title", func(e *domain.Event) { e.Key = "party"; e.Title = "Festa" }, 2},
 		{"different day", func(e *domain.Event) { e.Key = "next-day"; e.Date = "2026-11-29" }, 2},
 		{"different month", func(e *domain.Event) { e.Key = "next-month"; e.Date = "2026-12-28"; e.Urgent = true }, 2},
@@ -82,10 +84,22 @@ func TestMonitorDeduplicatesEventsByTitleAndDate(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(known) != tc.wantCount || len(sender.bodies) != tc.wantCount {
+				wantDeliveries := tc.wantCount
+				wantEvent := base
+				updated := tc.wantCount == 1 && (base.Action != repeated.Action || base.Status != repeated.Status || base.Urgent != repeated.Urgent || base.Title != repeated.Title)
+				if updated {
+					wantEvent = repeated
+					if !sameBatch {
+						wantDeliveries++
+					}
+				}
+				if len(known) != tc.wantCount || len(sender.bodies) != wantDeliveries {
 					t.Fatalf("wanted %d events and deliveries, got %d events and %d deliveries", tc.wantCount, len(known), len(sender.bodies))
 				}
-				if tc.wantCount == 1 && known[0] != base {
+				if updated && !sameBatch && !strings.Contains(sender.bodies[1], "Atualização") {
+					t.Fatal(sender.bodies)
+				}
+				if tc.wantCount == 1 && known[0] != wantEvent {
 					t.Fatalf("duplicate overwrote stored event: %+v", known[0])
 				}
 				pending, err := repo.Pending(ctx)
@@ -178,5 +192,38 @@ func TestAnalysisTransactionRollsBackWhenOutboxFails(t *testing.T) {
 	pending, err := repo.Pending(ctx)
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending message lost: %v, %v", pending, err)
+	}
+}
+
+func TestEventExpirationBoundaries(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "monitor.db")
+	repo, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	loc := time.FixedZone("school", -3*3600)
+	now := time.Date(2026, 11, 27, 0, 0, 0, 0, loc)
+	events := []domain.Event{{Key: "undated"}, {Key: "dated", Date: "2026-11-26"}, {Key: "today", Date: "2026-11-27"}}
+	if err := repo.CommitAnalysis(ctx, nil, events, nil); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, path, "UPDATE events SET first_seen='2026-11-25T03:00:00Z'")
+	events[0].Title = "Novo título"
+	if err := repo.CommitAnalysis(ctx, nil, events[:1], nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		at    time.Time
+		count int
+	}{{now.Add(-time.Second), 3}, {now, 1}} {
+		if err := repo.PruneExpiredEvents(ctx, check.at); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.Known(ctx)
+		if err != nil || len(got) != check.count || (check.count == 1 && got[0].Key != "today") {
+			t.Fatalf("at %v: %v, %v", check.at, got, err)
+		}
 	}
 }

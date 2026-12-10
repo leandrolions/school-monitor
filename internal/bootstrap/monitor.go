@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -49,12 +50,17 @@ func runMonitor(parent context.Context) error {
 	if err = repo.SeedSettings(ctx, domain.DefaultSettings(env("GROUP_NAME", "3* Grado A"), env("TZ", "America/Argentina/Buenos_Aires"))); err != nil {
 		return err
 	}
-	cfg, cfgErr := hermes.ConfigFromEnv()
+	cfg, cfgErr := hermes.EndpointFromEnv()
 	httpClient := httpapi.NewClient()
-	analyzer := hermes.New(cfg, httpClient)
+	analyzer := hermes.NewWithStoredKey(cfg, httpClient, repo.HermesKey)
 	monitor := application.New(repo, analyzer, telegram.New(os.Getenv("TELEGRAM_TOKEN"), os.Getenv("TELEGRAM_CHAT_ID"), httpClient), time.UTC, "")
 	newMonitor := func(s domain.Settings) *application.Monitor {
 		return monitor.WithSettings(s).WithTracking(cfg.Model, hermes.Prompt(s.Timezone))
+	}
+	var pairing struct {
+		sync.RWMutex
+		code    string
+		expires time.Time
 	}
 	var wa *whatsapp.Client
 	var control *application.Control
@@ -98,7 +104,16 @@ func runMonitor(parent context.Context) error {
 			// context passed to Connect. Use the monitor lifetime here; a short
 			// startup timeout would disconnect the socket immediately after
 			// pairing and prevent the authenticated connection from completing.
-			err = wa.Connect(ctx)
+			if webEnabled {
+				err = wa.ConnectWithQR(ctx, func(code string, valid time.Duration) {
+					pairing.Lock()
+					defer pairing.Unlock()
+					pairing.code = code
+					pairing.expires = time.Now().Add(valid)
+				})
+			} else {
+				err = wa.Connect(ctx)
+			}
 			if err != nil {
 				wa.Close()
 				wa = nil
@@ -186,7 +201,14 @@ func runMonitor(parent context.Context) error {
 		if !dev && !privateHTTP && cert == "" && len(proxies) == 0 {
 			return fmt.Errorf("configure backoffice TLS or an explicit trusted HTTPS proxy")
 		}
-		handler, err := backoffice.New(admin, backoffice.Config{PasswordHash: os.Getenv("BACKOFFICE_ADMIN_PASSWORD_HASH"), SessionSecret: os.Getenv("BACKOFFICE_SESSION_SECRET"), DevelopmentHTTP: dev, AllowPrivateHTTP: privateHTTP, TrustedProxies: proxies})
+		handler, err := backoffice.New(admin, backoffice.Config{SaveHermesKey: repo.SaveHermesKey, HasHermesKey: func(ctx context.Context) (bool, error) { v, err := repo.HermesKey(ctx); return v != "", err }, PairingCode: func() string {
+			pairing.RLock()
+			defer pairing.RUnlock()
+			if time.Now().Before(pairing.expires) {
+				return pairing.code
+			}
+			return ""
+		}, PasswordHash: os.Getenv("BACKOFFICE_ADMIN_PASSWORD_HASH"), SessionSecret: os.Getenv("BACKOFFICE_SESSION_SECRET"), DevelopmentHTTP: dev, AllowPrivateHTTP: privateHTTP, TrustedProxies: proxies})
 		if err != nil {
 			return err
 		}

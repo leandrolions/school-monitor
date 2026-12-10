@@ -126,25 +126,11 @@ Todos os eventos retornados são validados antes da conclusão da análise, incl
 
 Situação e origem continuam fazendo parte do contrato interno e do armazenamento. Sua remoção foi definida para a apresentação das mensagens.
 
-### Deduplicação por título e data
+### Identidade e retenção dos compromissos
 
-O critério de repetição é a igualdade exata de `title` e `date`. Como datas preenchidas precisam estar em `YYYY-MM-DD`, a comparação considera ano, mês e dia, sem horário. Duas datas vazias também são iguais para esse critério.
+O Hermes compara assunto, turma e contexto para reconhecer o mesmo compromisso com outro nome e reutilizar sua chave. Para a mesma data, o monitor também reconhece títulos com as mesmas palavras em outra ordem, inclusive com diferenças de caixa e pontuação. Mudanças de título, prazo, ação, situação ou urgência atualizam o compromisso e geram um único aviso de atualização por lote quando os alertas estão ativos. Uma repetição sem mudança nesses campos é ignorada.
 
-Antes de percorrer o resultado da análise, o monitor reúne as combinações dos eventos conhecidos. Ao aceitar um evento novo, inclui imediatamente sua combinação nesse conjunto. Assim, eventos posteriores do mesmo lote também podem ser reconhecidos como repetidos.
-
-Um evento repetido não altera o evento armazenado e não cria alerta, mesmo se chave, ação, situação, origem ou urgência forem diferentes. As mensagens de entrada continuam sendo marcadas como processadas na transação bem-sucedida, evitando sua análise indefinida.
-
-O primeiro evento aceito para uma combinação no lote prevalece. A comparação não remove espaços nem ignora diferenças de caixa, acentuação ou idioma. Títulos parecidos ou equivalentes por significado não são automaticamente iguais.
-
-| Comparação com evento conhecido ou já aceito no lote | Resultado |
-| --- | --- |
-| Mesmo título e mesma data, com qualquer outra alteração | Ignorar evento e não gerar alerta. |
-| Mesmo título e data vazia em ambos | Ignorar evento e não gerar alerta. |
-| Mesmo título e dia, mês ou ano diferente | Aceitar, sujeito à validação e à regra de alerta. |
-| Título diferente e mesma data | Aceitar, sujeito à validação e à regra de alerta. |
-| Mesmo título, passando de data vazia para preenchida | Aceitar, sujeito à validação e à regra de alerta. |
-
-A chave técnica continua controlando a gravação: um evento aceito com chave já existente substitui o estado associado àquela chave. A identidade de repetição e a chave de armazenamento têm papéis diferentes; esta especificação não introduz uma alteração de esquema.
+A cada ciclo, eventos sem data expiram 48 horas após o primeiro registro. Eventos com prazo expiram na virada para o dia seguinte no fuso configurado.
 
 ### Alertas individuais
 
@@ -158,7 +144,7 @@ Eventos urgentes ou cancelados podem gerar alerta individual com data vazia ou f
 
 O corpo do alerta contém uma abertura com a identificação School Monitor e o título do evento, seguida da data em `YYYY-MM-DD` e da ação apresentada como “O que fazer”. A data permanece vazia quando não foi identificada. O corpo não contém os campos de situação ou origem.
 
-A identificação persistente do alerta é derivada do conteúdo estruturado do evento. A validação por título e data acontece antes da criação desse alerta e não depende da igualdade de todo o conteúdo.
+A identificação persistente do alerta é derivada do conteúdo do evento e da primeira mensagem do lote. A validação por título e data acontece antes da criação desse alerta e não depende da igualdade de todo o conteúdo.
 
 ### Resumo diário
 
@@ -220,7 +206,7 @@ O programa usa variáveis de ambiente e não carrega automaticamente um arquivo 
 
 Os comandos de listagem de grupos e verificação do Hermes executam suas conexões independentemente da opção que pausa o modo monitor. A verificação usa horário de Buenos Aires, não consulta conversas reais e não envia ao Telegram.
 
-O monitor ativo enfileira uma mensagem de inicialização com o nome do grupo. O ciclo usa um intervalo de 30 segundos, sujeito ao tempo de execução de suas etapas; esse intervalo não é uma garantia de latência de entrega. O processo responde a interrupção e SIGTERM para encerrar a execução e liberar recursos.
+O monitor ativo enfileira uma mensagem de inicialização com o nome do grupo. Após ciclos bem-sucedidos, o worker verifica novamente a cada 30 segundos, sujeito ao tempo de execução de suas etapas; esse intervalo não é uma garantia de latência de entrega. Em falhas consecutivas, o intervalo entre tentativas dobra a partir de 30 segundos e é limitado a 90 minutos; uma execução bem-sucedida reinicia a sequência. O processo responde a interrupção e SIGTERM para encerrar a execução e liberar recursos.
 
 ### Operação e privacidade
 
@@ -240,7 +226,7 @@ Hermes e Telegram precisam ser alcançáveis a partir do ambiente de execução.
 
 O operador deve ter autorização para processar as mensagens do grupo e enviá-las aos serviços configurados. O Hermes deve executar a análise sem ferramentas habilitadas. Conteúdo de conversas é tratado como dado não confiável no prompt; essa orientação não substitui a configuração do serviço.
 
-Sessão, textos, remetentes e eventos são dados privados. Credenciais, QR Codes, bancos e backups não devem ser publicados no controle de versão. Atualizações devem preservar o volume ou diretório persistente. Não há política automática de retenção ou limpeza.
+Sessão, textos, remetentes e eventos são dados privados. Credenciais, QR Codes, bancos e backups não devem ser publicados no controle de versão. Atualizações devem preservar o volume ou diretório persistente. A cada ciclo, eventos sem data expiram 48 horas após o primeiro registro. Eventos com prazo expiram na virada para o dia seguinte no fuso configurado.
 
 ### Backoffice administrativo
 
@@ -279,7 +265,7 @@ Esses pontos foram confirmados pelo responsável pelo projeto. Testes automatiza
 | Análise | JSON inválido, lista ausente ou nula, término incompleto ou evento inválido | Retornar erro sem confirmar o lote. |
 | Análise | Falha HTTP ou de rede | Manter mensagens pendentes para nova tentativa. |
 | Deduplicação | Mesmo título e data com chave diferente | Não inserir outro evento nem gerar outro alerta. |
-| Deduplicação | Mesmo título e data com ação, situação, origem ou urgência diferente | Preservar o evento conhecido e não gerar outro alerta. |
+| Deduplicação | Mesmo título e data com ação, situação, origem ou urgência diferente | Atualizar e avisar quando mudar ação, situação ou urgência. |
 | Deduplicação | Repetição no mesmo lote ou após reabertura do banco | Aplicar a mesma regra e concluir o processamento das mensagens. |
 | Deduplicação | Mesmo título e duas datas vazias | Considerar repetido. |
 | Deduplicação | Título diferente ou mudança de dia, mês ou ano | Aceitar como combinação distinta, sujeita às demais regras. |
@@ -330,7 +316,6 @@ A primeira versão do backoffice foi implementada como recurso opcional. Sua imp
 
 ### Consequências das regras atuais
 
-A regra de título e data tem precedência sobre outras alterações. Um cancelamento ou uma mudança de orientação com o mesmo título e a mesma data não atualiza o evento nem gera novo alerta. Alterar esse comportamento exige uma nova decisão de produto.
 
 A deduplicação consulta os estados atualmente persistidos, sem manter um histórico separado de combinações já vistas. Se uma chave for atualizada de uma data para outra, a combinação anterior pode deixar de estar entre os eventos conhecidos. Um reaparecimento posterior dessa combinação pode então ser aceito novamente. A garantia atual não é de bloqueio permanente de toda combinação já vista no passado.
 

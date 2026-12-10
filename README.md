@@ -47,7 +47,7 @@ flowchart LR
 3. Os textos são persistidos no SQLite antes da análise.
 4. Cada análise recebe até **30 mensagens pendentes**, até **40 mensagens anteriores já processadas** e os eventos conhecidos.
 5. O Hermes retorna eventos estruturados. A aplicação valida chave, título, situação e formato da data.
-6. Eventos com título e data já conhecidos são ignorados, inclusive repetições no mesmo lote. Os demais são salvos e, quando atendem às regras, geram notificações na fila persistente.
+6. A análise consolida os compromissos do lote e grava eventos e alertas na mesma transação.
 7. O Telegram recebe os alertas e, após as 21h no fuso configurado, um resumo diário.
 
 O ciclo roda a cada 30 segundos, sujeito ao tempo de processamento. As chamadas HTTP têm timeout de 180 segundos; esse intervalo não é uma garantia de entrega em tempo real.
@@ -60,7 +60,9 @@ Um evento com combinação de título e data ainda não registrada gera alerta q
 - É marcado como urgente.
 - Está cancelado.
 
-Urgências e cancelamentos podem gerar alertas mesmo sem data. Eventos com o mesmo título e a mesma data (`YYYY-MM-DD`, considerando ano, mês e dia) não são salvos novamente nem geram outro alerta de análise, mesmo que chave, fonte, ação, situação ou urgência tenham mudado. A comparação do título é exata; duas datas vazias também são consideradas iguais. Essa validação vale dentro do mesmo lote e após reiniciar a aplicação.
+O Hermes compara assunto, turma e contexto para reconhecer o mesmo compromisso com outro nome e reutilizar sua chave. Para a mesma data, o monitor também reconhece títulos com as mesmas palavras em outra ordem, inclusive com diferenças de caixa e pontuação. Mudanças de título, prazo, ação, situação ou urgência atualizam o compromisso e geram um único aviso de atualização por lote quando os alertas estão ativos. Uma repetição sem mudança nesses campos é ignorada.
+
+A cada ciclo, eventos sem data expiram 48 horas após o primeiro registro. Eventos com prazo expiram na virada para o dia seguinte no fuso configurado.
 
 Exemplo ilustrativo de notificação:
 

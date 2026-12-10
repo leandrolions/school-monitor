@@ -38,7 +38,7 @@ func (r *Repository) Migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, `SELECT coalesce(max(version),0) FROM schema_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("unsupported database schema version %d", version)
 	}
 	if version < 1 {
@@ -46,6 +46,16 @@ func (r *Repository) Migrate(ctx context.Context) error {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO schema_version(version) VALUES(1)`); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if _, err = tx.ExecContext(ctx, `ALTER TABLE events ADD COLUMN first_seen TEXT;
+			UPDATE events SET first_seen=coalesce((SELECT min(created_at) FROM event_revisions WHERE event_key=events.key),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+			CREATE TRIGGER expire_event_alerts AFTER DELETE ON events BEGIN
+				DELETE FROM outbox WHERE sent=0 AND id IN (SELECT id FROM notification_meta WHERE event_key=old.key);
+			END;
+			INSERT INTO schema_version(version) VALUES(2)`); err != nil {
 			return err
 		}
 	}

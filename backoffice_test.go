@@ -459,7 +459,7 @@ type httpFixture struct {
 func httpSetup(t *testing.T) *httpFixture {
 	t.Helper()
 	f := adminSetup(t)
-	h, err := backoffice.New(f.admin, backoffice.Config{PasswordHash: passwordHash(t), SessionSecret: strings.Repeat("s", 32)})
+	h, err := backoffice.New(f.admin, backoffice.Config{PasswordHash: passwordHash(t), SessionSecret: strings.Repeat("s", 32), SaveHermesKey: f.repo.SaveHermesKey, HasHermesKey: func(ctx context.Context) (bool, error) { v, err := f.repo.HermesKey(ctx); return v != "", err }, PairingCode: func() string { return "synthetic-pairing-code" }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,5 +728,37 @@ func TestQueryPreservesEncodedIdentifiers(t *testing.T) {
 	status, _, _ := f.request(t, "GET", "/api/admin/messages/"+url.PathEscape(id), nil, true)
 	if status != 200 {
 		t.Fatalf("encoded record identifier returned %d", status)
+	}
+}
+
+func TestIntegrationCredentialsInBackoffice(t *testing.T) {
+	f := httpSetup(t)
+	const keyPath = "/api/admin/integrations/hermes-key"
+	const qrPath = "/api/admin/integrations/whatsapp-pairing"
+	input := map[string]string{"key": "synthetic-stored-token"}
+	if status, _, _ := f.request(t, "PUT", keyPath, input, false); status != 401 {
+		t.Fatal(status)
+	}
+	if status, _, _ := f.request(t, "GET", qrPath, nil, false); status != 401 {
+		t.Fatal(status)
+	}
+	f.login(t)
+	if status, response, _ := f.request(t, "PUT", keyPath, input, true); status != 200 || len(response) != 1 || response["saved"] != true {
+		t.Fatal("key save failed")
+	}
+	if status, response, _ := f.request(t, "GET", "/api/admin/integrations", nil, true); status != 200 || response["hermes_key_saved"] != true || strings.Contains(fmt.Sprint(response), input["key"]) {
+		t.Fatal("incorrect credential status")
+	}
+	if status, response, _ := f.request(t, "GET", qrPath, nil, true); status != 200 || !strings.HasPrefix(fmt.Sprint(response["image"]), "data:image/png;base64,") {
+		t.Fatal("missing pairing image")
+	}
+	repo, err := sqlite.Open(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	key, err := repo.HermesKey(context.Background())
+	if err != nil || key != input["key"] {
+		t.Fatal("credential did not persist")
 	}
 }

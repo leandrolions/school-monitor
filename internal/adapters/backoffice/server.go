@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"rsc.io/qr"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,9 @@ import (
 var assets embed.FS
 
 type Config struct {
+	SaveHermesKey    func(context.Context, string) error
+	HasHermesKey     func(context.Context) (bool, error)
+	PairingCode      func() string
 	PasswordHash     string
 	SessionSecret    string
 	DevelopmentHTTP  bool
@@ -98,8 +103,15 @@ func New(admin *application.Admin, cfg Config) (*Server, error) {
 	})))
 	s.mux.Handle("PUT /api/admin/settings", s.auth(http.HandlerFunc(s.saveSettings)))
 	s.mux.Handle("POST /api/admin/summary-preview", s.auth(http.HandlerFunc(s.preview)))
+	s.mux.Handle("PUT /api/admin/integrations/hermes-key", s.auth(http.HandlerFunc(s.saveHermesKey)))
+	s.mux.Handle("POST /api/admin/integrations/whatsapp-pairing", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"requested": true}, s.admin.RequestPairing())
+	})))
+	s.mux.Handle("GET /api/admin/integrations/whatsapp-pairing", s.auth(http.HandlerFunc(s.pairing)))
 	s.mux.Handle("GET /api/admin/integrations", s.auth(http.HandlerFunc(s.integrations)))
 	s.mux.Handle("POST /api/admin/integrations/hermes-check", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.command(w, r, "hermes_check", "") })))
+	s.mux.Handle("DELETE /api/admin/events/{id}", s.auth(http.HandlerFunc(s.deleteEvent)))
+	s.mux.Handle("DELETE /api/admin/events", s.auth(http.HandlerFunc(s.deleteAllEvents)))
 	s.mux.Handle("POST /api/admin/notifications/{id}/retry", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.command(w, r, "retry", r.PathValue("id")) })))
 	s.mux.Handle("GET /api/admin/commands/{id}", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.admin.Command(r.Context(), r.PathValue("id"))
@@ -371,6 +383,14 @@ func (s *Server) integrations(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
+	if s.config.HasHermesKey != nil {
+		saved, err := s.config.HasHermesKey(r.Context())
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v["hermes_key_saved"] = saved
+	}
 	v["operational_timezone"] = settings.Timezone
 	respond(w, v, nil)
 }
@@ -396,6 +416,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	v, err := s.admin.Search(r.Context(), r.PathValue("collection"), f)
 	respond(w, v, err)
 }
+func (s *Server) deleteEvent(w http.ResponseWriter, r *http.Request) {
+	if err := s.admin.DeleteEvent(r.Context(), r.PathValue("id")); err != nil {
+		respond(w, nil, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+func (s *Server) deleteAllEvents(w http.ResponseWriter, r *http.Request) {
+	n, err := s.admin.DeleteAllEvents(r.Context())
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
+}
 func (s *Server) command(w http.ResponseWriter, r *http.Request, kind, target string) {
 	v, err := s.admin.Request(r.Context(), kind, target, r.Header.Get("Idempotency-Key"))
 	if err != nil {
@@ -403,4 +438,39 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, kind, target st
 		return
 	}
 	writeJSON(w, 202, v)
+}
+
+func (s *Server) saveHermesKey(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Key string `json:"key"`
+	}
+	if err := decodeBody(w, r, &input); err != nil {
+		respond(w, nil, application.ErrInvalid)
+		return
+	}
+	key := strings.TrimSpace(input.Key)
+	if key == "" || len(key) > 8192 || strings.ContainsAny(key, "\r\n") {
+		respond(w, nil, application.ErrInvalid)
+		return
+	}
+	if s.config.SaveHermesKey == nil {
+		respond(w, nil, application.ErrDisabled)
+		return
+	}
+	respond(w, map[string]bool{"saved": true}, s.config.SaveHermesKey(r.Context(), key))
+}
+func (s *Server) pairing(w http.ResponseWriter, r *http.Request) {
+	result := map[string]string{}
+	if s.config.PairingCode != nil {
+		if code := s.config.PairingCode(); code != "" {
+			image, err := qr.Encode(code, qr.M)
+			if err != nil {
+				respond(w, nil, err)
+				return
+			}
+			result["image"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(image.PNG())
+		}
+	}
+	result["connection"] = s.admin.Connection()
+	respond(w, result, nil)
 }

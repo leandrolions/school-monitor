@@ -37,17 +37,20 @@ func (a *Monitor) Summary(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	return a.repo.CommitSummary(ctx, day, domain.Notification{ID: "summary-" + day, Body: body})
+	if err = a.repo.CommitSummary(ctx, day, domain.Notification{ID: "summary-" + day, Body: body}); err != nil {
+		return err
+	}
+	return nil
 }
 
 func summaryEligible(ev domain.Event, now time.Time, s domain.Settings) bool {
 	loc := s.Location()
 	now = now.In(loc)
-	if !domain.ShouldAlertWithin(ev, now, loc, s.AlertWindowDays) {
-		return false
-	}
 	if ev.Date == "" {
 		return true
+	}
+	if !domain.ShouldAlertWithin(ev, now, loc, s.AlertWindowDays) {
+		return false
 	}
 	d, err := time.ParseInLocation("2006-01-02", ev.Date, loc)
 	if err != nil {

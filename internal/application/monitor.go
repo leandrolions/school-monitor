@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
+	"unicode"
 
 	"school-monitor/internal/domain"
 )
@@ -42,6 +45,9 @@ func (a *Monitor) Enqueue(ctx context.Context, id, body string) error {
 	return a.repo.Enqueue(ctx, domain.Notification{ID: id, Body: body})
 }
 func (a *Monitor) Cycle(ctx context.Context, now time.Time) error {
+	if err := a.repo.PruneExpiredEvents(ctx, now.In(a.loc)); err != nil {
+		return err
+	}
 	if a.settings.DeliveryEnabled {
 		if err := a.flush(ctx); err != nil {
 			return err
@@ -107,11 +113,12 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return fail(err, "failed")
 	}
-	type eventIdentity struct{ title, date string }
-	seen := map[eventIdentity]bool{}
+	original := map[string]bool{}
 	for _, ev := range known {
-		seen[eventIdentity{title: ev.Title, date: ev.Date}] = true
+		original[ev.Key] = true
 	}
+	latest := map[string]domain.Event{}
+	order := []string{}
 	notifications := []domain.Notification{}
 	changed := []domain.Event{}
 	for _, ev := range result.Events {
@@ -119,18 +126,44 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 			decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "rejected", Reason: "invalid_event"})
 			return fail(err, "invalid")
 		}
-		identity := eventIdentity{title: ev.Title, date: ev.Date}
-		if seen[identity] {
-			decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "ignored", Reason: "duplicate_title_and_date"})
+		if ev.Date != "" && ev.Date < now.In(a.loc).Format(time.DateOnly) {
+			decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "ignored", Reason: "expired"})
 			continue
 		}
-		seen[identity] = true
-		decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "accepted", Reason: "new_title_and_date"})
+		idx := matchingEvent(known, ev)
+		reason := "new_title_and_date"
+		if idx >= 0 {
+			old := known[idx]
+			ev.Key = old.Key
+			if ev.Title == old.Title && ev.Date == old.Date && ev.Action == old.Action && ev.Status == old.Status && ev.Urgent == old.Urgent {
+				decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "ignored", Reason: "duplicate_title_and_date"})
+				continue
+			}
+			reason = "updated"
+			known[idx] = ev
+		} else {
+			known = append(known, ev)
+		}
+		decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "accepted", Reason: reason})
+		if _, exists := latest[ev.Key]; !exists {
+			order = append(order, ev.Key)
+		}
+		latest[ev.Key] = ev
+	}
+	for _, key := range order {
+		ev := latest[key]
 		changed = append(changed, ev)
-		if a.settings.EventAlertsEnabled && domain.ShouldAlertWithin(ev, now, a.loc, a.settings.AlertWindowDays) {
+		if a.settings.EventAlertsEnabled && (original[key] || domain.ShouldAlertWithin(ev, now, a.loc, a.settings.AlertWindowDays)) {
 			payload, _ := json.Marshal(ev)
-			body := fmt.Sprintf("🚨 School Monitor — %s\nData: %s\nO que fazer: %s", ev.Title, ev.Date, ev.Action)
-			notifications = append(notifications, domain.Notification{ID: fmt.Sprintf("event-%x", sha256.Sum256(payload)), Body: body, EventKey: ev.Key})
+			prefix := "🚨 School Monitor"
+			if original[key] {
+				prefix = "🔄 School Monitor — Atualização"
+			}
+			body := fmt.Sprintf("%s — %s\nData: %s\nO que fazer: %s", prefix, ev.Title, ev.Date, ev.Action)
+			if original[key] {
+				body += "\nSituação: " + map[string]string{"confirmed": "confirmado", "uncertain": "a confirmar", "cancelled": "cancelado"}[ev.Status]
+			}
+			notifications = append(notifications, domain.Notification{ID: fmt.Sprintf("event-%x", sha256.Sum256(append(payload, batch[0].ID...))), Body: body, EventKey: ev.Key})
 		}
 	}
 	if tracker != nil {
@@ -201,4 +234,27 @@ func (a *Monitor) Retry(ctx context.Context, id string) error {
 		return err
 	}
 	return a.deliver(ctx, n)
+}
+
+// Hermes resolves paraphrases to the known key. Also recognize reordered titles
+// when extraction returns a fresh key for the same date.
+func matchingEvent(known []domain.Event, ev domain.Event) int {
+	for i, old := range known {
+		if old.Key == ev.Key {
+			return i
+		}
+	}
+	title := normalizedTitle(ev.Title)
+	for i, old := range known {
+		if old.Date == ev.Date && title != "" && normalizedTitle(old.Title) == title {
+			return i
+		}
+	}
+	return -1
+}
+
+func normalizedTitle(title string) string {
+	words := strings.FieldsFunc(strings.ToLower(title), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	sort.Strings(words)
+	return strings.Join(words, " ")
 }

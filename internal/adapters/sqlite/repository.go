@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -92,7 +93,7 @@ func (r *Repository) commitAnalysis(ctx context.Context, runID int64, batch []do
 	defer tx.Rollback()
 	for _, ev := range events {
 		payload, _ := json.Marshal(ev)
-		if _, err = tx.ExecContext(ctx, "INSERT INTO events(key,payload) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", ev.Key, string(payload)); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO events(key,payload,first_seen) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", ev.Key, string(payload), timestamp()); err != nil {
 			return err
 		}
 		if runID > 0 {
@@ -105,8 +106,8 @@ func (r *Repository) commitAnalysis(ctx context.Context, runID int64, batch []do
 		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO outbox(id,body) VALUES(?,?)", n.ID, n.Body); err != nil {
 			return err
 		}
-		if runID > 0 {
-			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_meta(id,event_key,run_id,created_at) VALUES(?,?,?,?)`, n.ID, n.EventKey, runID, timestamp()); err != nil {
+		if r.migrated {
+			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_meta(id,event_key,run_id,created_at) VALUES(?,?,NULLIF(?,0),?)`, n.ID, n.EventKey, runID, timestamp()); err != nil {
 				return err
 			}
 		}
@@ -164,6 +165,18 @@ func (r *Repository) MessageCount(ctx context.Context, day string) (int, error) 
 	err := r.db.QueryRowContext(ctx, "SELECT count(*) FROM messages WHERE substr(at,1,10)=?", day).Scan(&n)
 	return n, err
 }
+func (r *Repository) PruneExpiredEvents(ctx context.Context, now time.Time) error {
+	_, err := r.db.ExecContext(ctx, expiredEventsDelete, now.Format(time.DateOnly), now.Add(-48*time.Hour).UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+const expiredEventsDelete = `DELETE FROM events
+	WHERE json_valid(payload)
+	AND ((json_type(payload, '$.date') = 'text'
+	AND length(json_extract(payload, '$.date')) = 10
+	AND json_extract(payload, '$.date') GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+	AND json_extract(payload, '$.date') < ?) OR (coalesce(json_extract(payload,'$.date'),'')='' AND julianday(first_seen)<=julianday(?)))`
+
 func (r *Repository) CommitSummary(ctx context.Context, day string, n domain.Notification) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -182,4 +195,17 @@ func (r *Repository) CommitSummary(ctx context.Context, day string, n domain.Not
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *Repository) HermesKey(ctx context.Context) (string, error) {
+	var key string
+	err := r.db.QueryRowContext(ctx, "SELECT value FROM state WHERE key='hermes_api_key'").Scan(&key)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return key, err
+}
+func (r *Repository) SaveHermesKey(ctx context.Context, key string) error {
+	_, err := r.db.ExecContext(ctx, "INSERT INTO state(key,value) VALUES('hermes_api_key',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key)
+	return err
 }

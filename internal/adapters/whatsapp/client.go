@@ -116,7 +116,16 @@ func (c *Client) ListenDynamic(ctx context.Context, group string, location func(
 
 }
 func (c *Client) Connect(ctx context.Context) error {
+	return c.ConnectWithQR(ctx, func(code string, _ time.Duration) {
+		if code != "" {
+			fmt.Println("WhatsApp > Linked devices > Link a device:")
+			qrterminal.GenerateHalfBlock(code, qrterminal.L, os.Stdout)
+		}
+	})
+}
+func (c *Client) ConnectWithQR(ctx context.Context, show func(string, time.Duration)) error {
 	if c.client.Store.ID == nil {
+		defer show("", 0)
 		qr, e := c.client.GetQRChannel(ctx)
 		if e != nil {
 			return e
@@ -126,9 +135,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 		for item := range qr {
 			if item.Event == "code" {
-				fmt.Println("WhatsApp > Linked devices > Link a device:")
-				qrterminal.GenerateHalfBlock(item.Code, qrterminal.L, os.Stdout)
+				show(item.Code, item.Timeout)
 			} else {
+				show("", 0)
 				log.Print("pairing: ", item.Event)
 			}
 		}

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"time"
 
 	"school-monitor/internal/domain"
 )
@@ -18,6 +19,7 @@ type Repository interface {
 	SummaryDay(context.Context) (string, error)
 	MessageCount(context.Context, string) (int, error)
 	CommitSummary(context.Context, string, domain.Notification) error
+	PruneExpiredEvents(context.Context, time.Time) error
 }
 type Analyzer interface {
 	Extract(context.Context, domain.AnalysisInput) (domain.Analysis, error)

@@ -2,10 +2,13 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"school-monitor/internal/adapters/sqlite"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -78,11 +81,29 @@ func checkHermes(ctx context.Context) error {
 	}
 	now := time.Now().In(loc)
 	day := now.AddDate(0, 0, 2).Format("2006-01-02")
-	cfg, err := hermes.ConfigFromEnv()
+	cfg, err := hermes.EndpointFromEnv()
 	if err != nil {
 		return err
 	}
-	analysis, err := hermes.New(cfg, httpapi.NewClient()).Extract(ctx, domain.AnalysisInput{
+	lookup := func(ctx context.Context) (string, error) {
+		path, err := filepath.Abs(filepath.Join(env("DATA_DIR", "./data"), "monitor.db"))
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return "", nil
+		} else if err != nil {
+			return "", err
+		}
+		u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_busy_timeout=5000"}
+		db, err := sql.Open("sqlite3", u.String())
+		if err != nil {
+			return "", err
+		}
+		defer db.Close()
+		return sqlite.New(db).HermesKey(ctx)
+	}
+	analysis, err := hermes.NewWithStoredKey(cfg, httpapi.NewClient(), lookup).Extract(ctx, domain.AnalysisInput{
 		Now: now.Format(time.RFC3339), NewMessages: []domain.Message{{ID: "synthetic-hermes-check", At: now.Format(time.RFC3339), Sender: "synthetic-test", Text: "Comunicado oficial de la escuela: reunión de padres el " + day + " a las 18:00. Confirmar asistencia."}}, Previous: []domain.Message{}, KnownEvents: []domain.Event{},
 	})
 	if err != nil {

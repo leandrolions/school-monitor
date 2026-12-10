@@ -82,6 +82,8 @@ type AdminStore interface {
 	Command(context.Context, int64) (Command, error)
 	NextCommand(context.Context) (*Command, error)
 	FinishCommand(context.Context, int64, string, string) error
+	DeleteEvent(context.Context, string, string) error
+	DeleteAllEvents(context.Context, string) (int, error)
 	CreateSession(context.Context, string, time.Time) error
 	HasSession(context.Context, string, time.Time) (bool, error)
 	DeleteSession(context.Context, string) error
@@ -118,6 +120,15 @@ func (a *Admin) Detail(ctx context.Context, collection, id string) (map[string]a
 		return nil, ErrInvalid
 	}
 	return a.store.Detail(ctx, collection, id)
+}
+func (a *Admin) DeleteEvent(ctx context.Context, key string) error {
+	if strings.TrimSpace(key) == "" || len(key) > 250 {
+		return ErrInvalid
+	}
+	return a.store.DeleteEvent(ctx, key, "admin")
+}
+func (a *Admin) DeleteAllEvents(ctx context.Context) (int, error) {
+	return a.store.DeleteAllEvents(ctx, "admin")
 }
 func (a *Admin) Overview(ctx context.Context, now time.Time) (map[string]any, error) {
 	s, err := a.Settings(ctx)
@@ -162,6 +173,21 @@ func (a *Admin) Preview(ctx context.Context, s domain.Settings, now time.Time) (
 	}
 	return SummaryBody(ctx, a.repo, s, now)
 }
+func (a *Admin) RequestPairing() error {
+	c := a.control
+	if !c.Allowed() {
+		return ErrDisabled
+	}
+	switch c.Status().Connection {
+	case "unknown", "disconnected", "misconfigured":
+		select {
+		case c.reconnect <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+func (a *Admin) Connection() string { return a.control.Status().Connection }
 func (a *Admin) Integrations(ctx context.Context) (map[string]any, error) {
 	s, err := a.Settings(ctx)
 	if err != nil {

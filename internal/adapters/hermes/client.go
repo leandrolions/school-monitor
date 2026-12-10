@@ -14,8 +14,9 @@ import (
 )
 
 type Client struct {
-	config Config
-	http   *http.Client
+	config    Config
+	http      *http.Client
+	lookupKey func(context.Context) (string, error)
 }
 
 func New(config Config, client *http.Client) *Client { return &Client{config: config, http: client} }
@@ -33,25 +34,53 @@ type Config struct {
 }
 
 func ConfigFromEnv() (Config, error) {
+	cfg, err := EndpointFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Key, err = environmentKey()
+	return cfg, err
+}
+func EndpointFromEnv() (Config, error) {
 	base := strings.TrimSpace(os.Getenv("HERMES_BASE_URL"))
 	u, err := url.Parse(base)
 	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/v1") {
 		return Config{}, fmt.Errorf("set HERMES_BASE_URL to the Hermes API URL ending in /v1; /sessions and /models are dashboard pages")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
+	return Config{Endpoint: u.String(), Model: env("HERMES_MODEL", "hermes-agent")}, nil
+}
+func environmentKey() (string, error) {
 	key := strings.TrimSpace(os.Getenv("HERMES_API_KEY"))
 	if path := os.Getenv("HERMES_API_KEY_FILE"); path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return Config{}, fmt.Errorf("could not read HERMES_API_KEY_FILE")
+			return "", fmt.Errorf("could not read HERMES_API_KEY_FILE")
 		}
 		key = strings.TrimSpace(string(b))
 	}
-	return Config{Endpoint: u.String(), Model: env("HERMES_MODEL", "hermes-agent"), Key: key}, nil
+	return key, nil
 }
 
+// NewWithStoredKey resolves credentials for each request so rotations take effect immediately.
+func NewWithStoredKey(cfg Config, client *http.Client, lookup func(context.Context) (string, error)) *Client {
+	return &Client{config: cfg, http: client, lookupKey: lookup}
+}
 func (a *Client) Extract(ctx context.Context, input domain.AnalysisInput) (domain.Analysis, error) {
 	cfg := a.config
+	if a.lookupKey != nil {
+		key, err := a.lookupKey(ctx)
+		if err != nil {
+			return domain.Analysis{}, err
+		}
+		if key == "" {
+			key, err = environmentKey()
+			if err != nil {
+				return domain.Analysis{}, err
+			}
+		}
+		cfg.Key = key
+	}
 	encoded, err := json.Marshal(input)
 	if err != nil {
 		return domain.Analysis{}, err
@@ -75,7 +104,7 @@ Extract only school-related facts mentioned in new messages. Use previous messag
 Categories: meetings, assignments, trips, supplies, payments, schedules, cancellations, and announcements. Ignore casual conversations and thanks.
 Do not invent dates or school confirmation. Information reported by parents is not automatically an official source.
 Resolve relative dates using now and the message timestamp in the operational timezone: ` + timezone + `.
-Keep the SAME key for a known event when updating, postponing, or cancelling it. Do not include the date in the key. Preserve unchanged data.
+Compare subject, class, activity, and timing before proposing an event. Reuse the existing key even when a message uses a synonym or another name for the same commitment. Apply this comparison within the new batch too. Distinguish separate occurrences and different classes. Keep the SAME key for a known event when updating, postponing, or cancelling it. Do not include the date in the key. Preserve unchanged data.
 status: confirmed, uncertain, or cancelled. date: YYYY-MM-DD or an empty string.
 source must explain the source and uncertainties in Portuguese.
 Set urgent to true only for explicit urgency, a change, or a cancellation, including events without a date.

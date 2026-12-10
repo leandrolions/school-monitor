@@ -66,3 +66,9 @@ When editing the existing stack, `ports` and `environment` belong under `service
 The container validates `BACKOFFICE_ADMIN_PASSWORD_HASH` at startup. If logs report that it must be a bcrypt hash with cost 10–16, the container will restart and the backoffice will not listen on port `8080`. Run `go run . hash-password` locally, enter the chosen password at its hidden prompt, and set only the printed bcrypt hash in Portainer. Do not put the plaintext password in this variable or send it through chat.
 
 Bcrypt hashes contain `$` characters. If the hash is written literally in the Compose YAML, escape each `$` as `$$` so Compose passes it through unchanged (for example, the `$` delimiters in `$2a$10$...` become `$$2a$$10$$...`). If using Portainer's stack environment-variable form instead, store the original hash there and reference it in the Compose file as `${BACKOFFICE_ADMIN_PASSWORD_HASH:?Set the administrator password hash}`; do not double the characters in the stored value.
+
+### Vincular WhatsApp e configurar Hermes
+
+Em **Integrações**, clique em **Mostrar QR code**. No WhatsApp do celular, abra **Aparelhos conectados → Conectar um aparelho** e escaneie o código. O painel acompanha a renovação do código e confirma a conexão. O monitor precisa estar autorizado com `ALLOW_EXTERNAL_PROCESSING=yes` e ter as configurações de grupo e integrações válidas. A sessão fica em `/data/whatsapp.db`.
+
+Em **Chave da API Hermes**, informe a chave e clique em **Salvar chave**. O monitor, o teste do painel e o comando `check-hermes` consultam o valor salvo em `/data/monitor.db`. Enquanto não houver chave salva, usam a configuração do ambiente. Para trocar a chave, salve o novo valor. A chave fica em texto claro no volume e nas cópias do banco. Restrinja o acesso a esses arquivos e use HTTPS para administrar o painel.

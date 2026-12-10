@@ -9,6 +9,11 @@ import (
 	"school-monitor/internal/domain"
 )
 
+const (
+	initialCycleRetryDelay = 30 * time.Second
+	maximumCycleRetryDelay = 90 * time.Minute
+)
+
 type RuntimeStatus struct {
 	Connection         string `json:"connection"`
 	Processing         string `json:"processing"`
@@ -21,21 +26,22 @@ type RuntimeStatus struct {
 }
 
 type Control struct {
-	store    AdminStore
-	allowed  bool
-	cycle    func(context.Context, domain.Settings, time.Time) error
-	check    func(context.Context, domain.Settings) error
-	retry    func(context.Context, domain.Settings, string) error
-	metadata map[string]any
-	mu       sync.RWMutex
-	serial   sync.Mutex
-	status   RuntimeStatus
-	next     time.Time
-	failures int
+	store     AdminStore
+	allowed   bool
+	cycle     func(context.Context, domain.Settings, time.Time) error
+	check     func(context.Context, domain.Settings) error
+	retry     func(context.Context, domain.Settings, string) error
+	metadata  map[string]any
+	mu        sync.RWMutex
+	serial    sync.Mutex
+	status    RuntimeStatus
+	next      time.Time
+	failures  int
+	reconnect chan struct{}
 }
 
 func NewControl(store AdminStore, allowed bool, metadata map[string]any, cycle func(context.Context, domain.Settings, time.Time) error, check func(context.Context, domain.Settings) error, retry func(context.Context, domain.Settings, string) error) *Control {
-	return &Control{store: store, allowed: allowed, metadata: metadata, cycle: cycle, check: check, retry: retry, status: RuntimeStatus{Connection: "unknown", Processing: "idle", ExternalProcessing: allowed}}
+	return &Control{reconnect: make(chan struct{}, 1), store: store, allowed: allowed, metadata: metadata, cycle: cycle, check: check, retry: retry, status: RuntimeStatus{Connection: "unknown", Processing: "idle", ExternalProcessing: allowed}}
 }
 func (c *Control) Allowed() bool           { return c.allowed }
 func (c *Control) Connection(state string) { c.mu.Lock(); c.status.Connection = state; c.mu.Unlock() }
@@ -76,7 +82,11 @@ func (c *Control) Step(ctx context.Context, now time.Time) error {
 		return err
 	}
 	if cmd == nil && now.Before(c.next) {
-		return nil
+		select {
+		case <-c.reconnect:
+		default:
+			return nil
+		}
 	}
 	c.mu.Lock()
 	c.status.Busy = true
@@ -132,14 +142,14 @@ func (c *Control) Step(ctx context.Context, now time.Time) error {
 		c.status.LastSuccess = now.UTC().Format(time.RFC3339)
 	}
 	c.mu.Unlock()
-	delay := 30 * time.Second
+	delay := initialCycleRetryDelay
 	if err != nil {
 		c.failures++
-		for i := 1; i < c.failures && delay < 5*time.Minute; i++ {
+		for i := 1; i < c.failures && delay < maximumCycleRetryDelay; i++ {
 			delay *= 2
 		}
-		if delay > 5*time.Minute {
-			delay = 5 * time.Minute
+		if delay > maximumCycleRetryDelay {
+			delay = maximumCycleRetryDelay
 		}
 	} else {
 		c.failures = 0

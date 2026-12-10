@@ -251,6 +251,71 @@ func (r *Repository) DeleteSession(ctx context.Context, hash string) error {
 	return err
 }
 
+func (r *Repository) DeleteEvent(ctx context.Context, key, actor string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var payload string
+	if err = tx.QueryRowContext(ctx, `SELECT payload FROM events WHERE key=?`, key).Scan(&payload); err == sql.ErrNoRows {
+		return application.ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM events WHERE key=?`, key); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_log(at,actor,action,target,before_payload) VALUES(?,?,'event.delete',?,?)`, timestamp(), actor, key, payload); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) DeleteAllEvents(ctx context.Context, actor string) (int, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT key,payload FROM events ORDER BY key`)
+	if err != nil {
+		return 0, err
+	}
+	type eventRecord struct{ key, payload string }
+	events := []eventRecord{}
+	for rows.Next() {
+		var event eventRecord
+		if err = rows.Scan(&event.key, &event.payload); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		events = append(events, event)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err = rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(events) == 0 {
+		return 0, tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM events`); err != nil {
+		return 0, err
+	}
+	for _, event := range events {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO audit_log(at,actor,action,target,before_payload) VALUES(?,?,'event.delete',?,?)`, timestamp(), actor, event.key, event.payload); err != nil {
+			return 0, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(events), nil
+}
+
 func scanCommand(row interface{ Scan(...any) error }) (application.Command, error) {
 	var c application.Command
 	var finished sql.NullString
