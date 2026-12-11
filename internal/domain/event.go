@@ -6,19 +6,21 @@ import (
 )
 
 type Message struct {
-	ID     string `json:"id"`
-	At     string `json:"at"`
-	Sender string `json:"sender"`
-	Text   string `json:"text"`
+	GroupJID string `json:"group_jid,omitempty"`
+	ID       string `json:"id"`
+	At       string `json:"at"`
+	Sender   string `json:"sender"`
+	Text     string `json:"text"`
 }
 type Event struct {
-	Key    string `json:"key"`
-	Title  string `json:"title"`
-	Date   string `json:"date"`
-	Action string `json:"action"`
-	Status string `json:"status"`
-	Source string `json:"source"`
-	Urgent bool   `json:"urgent"`
+	GroupJID string `json:"group_jid,omitempty"`
+	Key      string `json:"key"`
+	Title    string `json:"title"`
+	Date     string `json:"date"`
+	Action   string `json:"action"`
+	Status   string `json:"status"`
+	Source   string `json:"source"`
+	Urgent   bool   `json:"urgent"`
 }
 type Analysis struct {
 	Events []Event `json:"events"`

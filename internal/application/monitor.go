@@ -76,7 +76,8 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	previous, err := a.repo.Previous(ctx)
+	group := batch[0].GroupJID
+	previous, err := a.repo.PreviousForGroup(ctx, group)
 	if err != nil {
 		return err
 	}
@@ -84,6 +85,13 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	scoped := make([]domain.Event, 0, len(known))
+	for _, ev := range known {
+		if ev.GroupJID == group {
+			scoped = append(scoped, ev)
+		}
+	}
+	known = scoped
 	input := domain.AnalysisInput{Timezone: a.settings.Timezone, Now: now.In(a.loc).Format(time.RFC3339), Previous: previous, NewMessages: batch, KnownEvents: known}
 	var runID int64
 	var tracker AnalysisTracker
@@ -130,6 +138,12 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 			decisions = append(decisions, domain.AnalysisDecision{Event: ev, Outcome: "ignored", Reason: "expired"})
 			continue
 		}
+		ev.GroupJID = group
+		// Existing unprefixed keys belong to records created before migration.
+		if group != "" && !original[ev.Key] && !strings.HasPrefix(ev.Key, group+"/") {
+			ev.Key = group + "/" + ev.Key
+		}
+
 		idx := matchingEvent(known, ev)
 		reason := "new_title_and_date"
 		if idx >= 0 {
@@ -160,6 +174,9 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 				prefix = "🔄 School Monitor — Atualização"
 			}
 			body := fmt.Sprintf("%s — %s\nData: %s\nO que fazer: %s", prefix, ev.Title, ev.Date, ev.Action)
+			if ev.GroupJID != "" {
+				body += "\nGrupo: " + ev.GroupJID
+			}
 			if original[key] {
 				body += "\nSituação: " + map[string]string{"confirmed": "confirmado", "uncertain": "a confirmar", "cancelled": "cancelado"}[ev.Status]
 			}

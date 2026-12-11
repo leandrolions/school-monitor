@@ -80,12 +80,19 @@ func SummaryBody(ctx context.Context, repo Repository, s domain.Settings, now ti
 		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "📋 RESUMO ESCOLAR — %s\nGrupo: %s\nMensagens recebidas hoje: %d\n\nPróximos %d dias / pendências:\n", now.Format("02/01/2006"), s.GroupDisplayName, count, s.AlertWindowDays)
+	groupLabel := s.GroupDisplayName
+	if s.MonitorAllGroups {
+		groupLabel = "Todos os grupos"
+	}
+	fmt.Fprintf(&b, "📋 RESUMO ESCOLAR — %s\nGrupo: %s\nMensagens recebidas hoje: %d\n\nPróximos %d dias / pendências:\n", now.Format("02/01/2006"), groupLabel, count, s.AlertWindowDays)
 	n := 0
 	for _, ev := range known {
 		if summaryEligible(ev, now, s) {
 			n++
 			fmt.Fprintf(&b, "\n• %s — %s\n%s\n", ev.Date, ev.Title, ev.Action)
+			if ev.GroupJID != "" {
+				fmt.Fprintf(&b, "Grupo: %s\n", ev.GroupJID)
+			}
 		}
 	}
 	if n == 0 {

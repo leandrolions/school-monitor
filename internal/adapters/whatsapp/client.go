@@ -83,13 +83,22 @@ func (c *Client) setState(state string) {
 }
 func (c *Client) State() string { c.mu.RLock(); defer c.mu.RUnlock(); return c.state }
 func (c *Client) Close()        { c.client.Disconnect(); c.store.Close() }
-func (c *Client) Listen(ctx context.Context, group string, loc *time.Location, save func(context.Context, domain.Message) error) {
-	c.ListenDynamic(ctx, group, func() *time.Location { return loc }, save)
+func acceptsGroup(chat types.JID, group string, all bool) bool {
+	return chat.Server == types.GroupServer && (all || chat.String() == group)
 }
-func (c *Client) ListenDynamic(ctx context.Context, group string, location func() *time.Location, save func(context.Context, domain.Message) error) {
+
+func (c *Client) ListenDynamic(ctx context.Context, group string, settings func(context.Context) (domain.Settings, error), save func(context.Context, domain.Message) error) {
 	c.client.AddEventHandler(func(v interface{}) {
 		m, ok := v.(*events.Message)
-		if !ok || m.Info.Chat.String() != group || m.Info.IsFromMe {
+		if !ok || m.Info.IsFromMe || m.Info.Chat.Server != types.GroupServer {
+			return
+		}
+		s, err := settings(ctx)
+		if err != nil {
+			log.Print("failed to read WhatsApp monitoring settings: ", err)
+			return
+		}
+		if !acceptsGroup(m.Info.Chat, group, s.MonitorAllGroups) {
 			return
 		}
 		txt := m.Message.GetConversation()
@@ -108,7 +117,7 @@ func (c *Client) ListenDynamic(ctx context.Context, group string, location func(
 		if len([]rune(txt)) > 12000 {
 			txt = string([]rune(txt)[:12000]) + " [truncated]"
 		}
-		e := save(ctx, domain.Message{ID: m.Info.ID, At: m.Info.Timestamp.In(location()).Format(time.RFC3339), Sender: m.Info.Sender.String(), Text: txt})
+		e := save(ctx, domain.Message{GroupJID: m.Info.Chat.String(), ID: m.Info.Chat.String() + "/" + m.Info.ID, At: m.Info.Timestamp.In(s.Location()).Format(time.RFC3339), Sender: m.Info.Sender.String(), Text: txt})
 		if e != nil {
 			log.Print("failed to persist message: ", e)
 		}

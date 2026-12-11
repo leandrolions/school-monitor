@@ -81,7 +81,7 @@ func (c *Control) Step(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if cmd == nil && now.Before(c.next) {
+	if cmd == nil && now.Before(c.next) && c.Status().AppliedRevision == s.Revision {
 		select {
 		case <-c.reconnect:
 		default:

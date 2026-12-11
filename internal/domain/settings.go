@@ -8,6 +8,7 @@ import (
 )
 
 type Settings struct {
+	MonitorAllGroups   bool   `json:"monitor_all_groups"`
 	Revision           int64  `json:"revision"`
 	GroupDisplayName   string `json:"group_display_name"`
 	AlertWindowDays    int    `json:"alert_window_days"`

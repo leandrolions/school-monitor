@@ -10,7 +10,7 @@ import (
 // Repository keeps analysis results and their notifications atomic.
 type Repository interface {
 	Pending(context.Context) ([]domain.Message, error)
-	Previous(context.Context) ([]domain.Message, error)
+	PreviousForGroup(context.Context, string) ([]domain.Message, error)
 	Known(context.Context) ([]domain.Event, error)
 	CommitAnalysis(context.Context, []domain.Message, []domain.Event, []domain.Notification) error
 	Enqueue(context.Context, domain.Notification) error

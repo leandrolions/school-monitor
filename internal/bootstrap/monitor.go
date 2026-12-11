@@ -50,6 +50,11 @@ func runMonitor(parent context.Context) error {
 	if err = repo.SeedSettings(ctx, domain.DefaultSettings(env("GROUP_NAME", "3* Grado A"), env("TZ", "America/Argentina/Buenos_Aires"))); err != nil {
 		return err
 	}
+	if group := os.Getenv("GROUP_JID"); strings.HasSuffix(group, "@g.us") {
+		if err := repo.AssignLegacyGroup(ctx, group); err != nil {
+			return err
+		}
+	}
 	cfg, cfgErr := hermes.EndpointFromEnv()
 	httpClient := httpapi.NewClient()
 	analyzer := hermes.NewWithStoredKey(cfg, httpClient, repo.HermesKey)
@@ -65,27 +70,29 @@ func runMonitor(parent context.Context) error {
 	var wa *whatsapp.Client
 	var control *application.Control
 	startupQueued := false
-	configurationError := func() error {
-		for _, key := range []string{"GROUP_JID", "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID"} {
+	configurationError := func(all bool) error {
+		for _, key := range []string{"TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID"} {
 			if os.Getenv(key) == "" {
 				return fmt.Errorf("set the %s environment variable", key)
 			}
 		}
-		if !strings.HasSuffix(os.Getenv("GROUP_JID"), "@g.us") {
+		if !all && !strings.HasSuffix(os.Getenv("GROUP_JID"), "@g.us") {
 			return fmt.Errorf("GROUP_JID must identify an @g.us group")
 		}
 		return cfgErr
 	}
-	ensureConnection := func(ctx context.Context) error {
-		if err := configurationError(); err != nil {
+	checkedSingleGroup := false
+	ensureConnection := func(ctx context.Context, all bool) error {
+		if err := configurationError(all); err != nil {
 			control.Connection("misconfigured")
 			return err
 		}
-		if wa != nil && wa.State() == "connected" {
+		if wa != nil && wa.State() == "connected" && (all || checkedSingleGroup) {
 			return nil
 		}
 		control.Connection("connecting")
 		if wa == nil {
+			checkedSingleGroup = false
 			var err error
 			wa, err = whatsapp.Open(ctx, filepath.Join(dir, "whatsapp.db"))
 			if err != nil {
@@ -93,13 +100,7 @@ func runMonitor(parent context.Context) error {
 				return err
 			}
 			wa.Observe(control.Connection)
-			wa.ListenDynamic(ctx, os.Getenv("GROUP_JID"), func() *time.Location {
-				s, err := repo.Settings(ctx)
-				if err != nil {
-					return time.UTC
-				}
-				return s.Location()
-			}, repo.SaveMessage)
+			wa.ListenDynamic(ctx, os.Getenv("GROUP_JID"), repo.Settings, repo.SaveMessage)
 			// whatsmeow keeps the socket and its reconnect loop attached to the
 			// context passed to Connect. Use the monitor lifetime here; a short
 			// startup timeout would disconnect the socket immediately after
@@ -128,6 +129,10 @@ func runMonitor(parent context.Context) error {
 			control.Connection("disconnected")
 			return err
 		}
+		if all {
+			control.Connection("connected")
+			return nil
+		}
 		found := false
 		for _, group := range groups {
 			if group.JID.String() == os.Getenv("GROUP_JID") {
@@ -142,12 +147,13 @@ func runMonitor(parent context.Context) error {
 			control.Connection("misconfigured")
 			return fmt.Errorf("GROUP_JID was not found among the account's groups")
 		}
+		checkedSingleGroup = true
 		control.Connection("connected")
 		return nil
 	}
 	metadata := map[string]any{"model": cfg.Model, "endpoint": cfg.Endpoint, "prompt": hermes.Prompt, "telegram_configured": os.Getenv("TELEGRAM_TOKEN") != "" && os.Getenv("TELEGRAM_CHAT_ID") != ""}
 	control = application.NewControl(repo, allowed, metadata, func(ctx context.Context, s domain.Settings, now time.Time) error {
-		if err := ensureConnection(ctx); err != nil {
+		if err := ensureConnection(ctx, s.MonitorAllGroups); err != nil {
 			return err
 		}
 		app := newMonitor(s)
@@ -156,7 +162,11 @@ func runMonitor(parent context.Context) error {
 			if _, err := rand.Read(b); err != nil {
 				return err
 			}
-			if err := app.Enqueue(ctx, "startup-"+hex.EncodeToString(b), "School Monitor iniciado. Grupo: "+s.GroupDisplayName); err != nil {
+			scope := s.GroupDisplayName
+			if s.MonitorAllGroups {
+				scope = "Todos os grupos"
+			}
+			if err := app.Enqueue(ctx, "startup-"+hex.EncodeToString(b), "School Monitor iniciado. Grupo: "+scope); err != nil {
 				return err
 			}
 			startupQueued = true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -37,11 +38,12 @@ func Open(path string) (*Repository, error) {
 }
 func (r *Repository) Close() error { return r.db.Close() }
 func (r *Repository) SaveMessage(ctx context.Context, m domain.Message) error {
-	_, err := r.db.ExecContext(ctx, "INSERT OR IGNORE INTO messages(id,at,sender,text) VALUES(?,?,?,?)", m.ID, m.At, m.Sender, m.Text)
+	_, err := r.db.ExecContext(ctx, `INSERT OR IGNORE INTO messages(id,at,sender,text,group_jid)
+ SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=? AND group_jid=?)`, m.ID, m.At, m.Sender, m.Text, m.GroupJID, strings.TrimPrefix(m.ID, m.GroupJID+"/"), m.GroupJID)
 	return err
 }
-func (r *Repository) messages(ctx context.Context, query string) ([]domain.Message, error) {
-	rows, err := r.db.QueryContext(ctx, query)
+func (r *Repository) messages(ctx context.Context, query string, args ...any) ([]domain.Message, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +51,7 @@ func (r *Repository) messages(ctx context.Context, query string) ([]domain.Messa
 	out := []domain.Message{}
 	for rows.Next() {
 		var m domain.Message
-		if err = rows.Scan(&m.ID, &m.At, &m.Sender, &m.Text); err != nil {
+		if err = rows.Scan(&m.ID, &m.At, &m.Sender, &m.Text, &m.GroupJID); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -57,10 +59,35 @@ func (r *Repository) messages(ctx context.Context, query string) ([]domain.Messa
 	return out, rows.Err()
 }
 func (r *Repository) Pending(ctx context.Context) ([]domain.Message, error) {
-	return r.messages(ctx, "SELECT id,at,sender,text FROM messages WHERE processed=0 ORDER BY at LIMIT 30")
+	if !r.migrated {
+		return r.messages(ctx, "SELECT id,at,sender,text,'' FROM messages WHERE processed=0 ORDER BY at LIMIT 30")
+	}
+	return r.messages(ctx, `SELECT id,at,sender,text,group_jid FROM messages WHERE processed=0 AND group_jid=(SELECT group_jid FROM messages WHERE processed=0 ORDER BY at,id LIMIT 1) ORDER BY at,id LIMIT 30`)
 }
 func (r *Repository) Previous(ctx context.Context) ([]domain.Message, error) {
-	return r.messages(ctx, "SELECT id,at,sender,text FROM (SELECT id,at,sender,text FROM messages WHERE processed=1 ORDER BY at DESC LIMIT 40) ORDER BY at")
+	return r.PreviousForGroup(ctx, "")
+}
+func (r *Repository) PreviousForGroup(ctx context.Context, group string) ([]domain.Message, error) {
+	if !r.migrated {
+		return r.messages(ctx, "SELECT id,at,sender,text,'' FROM (SELECT * FROM messages WHERE processed=1 ORDER BY at DESC LIMIT 40) ORDER BY at")
+	}
+	return r.messages(ctx, `SELECT id,at,sender,text,group_jid FROM (SELECT * FROM messages WHERE processed=1 AND group_jid=? ORDER BY at DESC,id DESC LIMIT 40) ORDER BY at,id`, group)
+}
+
+// Older databases monitored only the group configured in the deployment.
+func (r *Repository) AssignLegacyGroup(ctx context.Context, group string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE messages SET group_jid=? WHERE group_jid=''", group); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE events SET payload=json_set(payload,'$.group_jid',?) WHERE json_valid(payload) AND json_extract(payload,'$.group_jid') IS NULL`, group); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (r *Repository) Known(ctx context.Context) ([]domain.Event, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT payload FROM events ORDER BY key")

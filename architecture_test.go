@@ -227,3 +227,37 @@ func TestEventExpirationBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestIndependentWhatsAppGroupAnalysis(t *testing.T) {
+	ctx := context.Background()
+	repo, err := sqlite.Open(filepath.Join(t.TempDir(), "monitor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	now := time.Now().UTC()
+	event := domain.Event{Key: "meeting", Title: "Reunião", Status: "confirmed", Urgent: true}
+	app := application.New(repo, fixedAnalyzer{events: []domain.Event{event}}, nil, time.UTC, "School")
+	for _, group := range []string{"1@g.us", "2@g.us"} {
+		if err := repo.SaveMessage(ctx, domain.Message{ID: group + "/same-id", GroupJID: group, At: now.Format(time.RFC3339), Text: "Reunião"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, group := range []string{"1@g.us", "2@g.us"} {
+		batch, err := repo.Pending(ctx)
+		if err != nil || len(batch) != 1 || batch[0].GroupJID != group {
+			t.Fatalf("unexpected batch %v, %v", batch, err)
+		}
+		previous, err := repo.PreviousForGroup(ctx, group)
+		if err != nil || len(previous) != 0 {
+			t.Fatalf("unexpected context %v, %v", previous, err)
+		}
+		if err := app.Analyze(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	known, err := repo.Known(ctx)
+	if err != nil || len(known) != 2 || known[0].GroupJID == known[1].GroupJID {
+		t.Fatalf("events %v, %v", known, err)
+	}
+}

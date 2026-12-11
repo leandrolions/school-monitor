@@ -38,7 +38,7 @@ func (r *Repository) Migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, `SELECT coalesce(max(version),0) FROM schema_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("unsupported database schema version %d", version)
 	}
 	if version < 1 {
@@ -56,6 +56,13 @@ func (r *Repository) Migrate(ctx context.Context) error {
 				DELETE FROM outbox WHERE sent=0 AND id IN (SELECT id FROM notification_meta WHERE event_key=old.key);
 			END;
 			INSERT INTO schema_version(version) VALUES(2)`); err != nil {
+			return err
+		}
+	}
+	if version < 3 {
+		if _, err = tx.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN group_jid TEXT NOT NULL DEFAULT '';
+ CREATE INDEX messages_group_processing ON messages(group_jid,processed,at);
+ INSERT INTO schema_version(version) VALUES(3)`); err != nil {
 			return err
 		}
 	}
