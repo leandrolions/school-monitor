@@ -174,8 +174,12 @@ func (a *Monitor) Analyze(ctx context.Context, now time.Time) error {
 				prefix = "🔄 School Monitor — Atualização"
 			}
 			body := fmt.Sprintf("%s — %s\nData: %s\nO que fazer: %s", prefix, ev.Title, ev.Date, ev.Action)
-			if ev.GroupJID != "" {
-				body += "\nGrupo: " + ev.GroupJID
+			if a.settings.MonitorAllGroups {
+				label, err := a.repo.GroupLabel(ctx, ev.GroupJID)
+				if err != nil {
+					return fail(err, "failed")
+				}
+				body += "\nGrupo: " + label
 			}
 			if original[key] {
 				body += "\nSituação: " + map[string]string{"confirmed": "confirmado", "uncertain": "a confirmar", "cancelled": "cancelado"}[ev.Status]

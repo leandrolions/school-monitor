@@ -9,6 +9,7 @@ import (
 
 // Repository keeps analysis results and their notifications atomic.
 type Repository interface {
+	GroupLabel(context.Context, string) (string, error)
 	Pending(context.Context) ([]domain.Message, error)
 	PreviousForGroup(context.Context, string) ([]domain.Message, error)
 	Known(context.Context) ([]domain.Event, error)

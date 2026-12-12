@@ -87,6 +87,19 @@ func acceptsGroup(chat types.JID, group string, all bool) bool {
 	return chat.Server == types.GroupServer && (all || chat.String() == group)
 }
 
+func (c *Client) ObserveGroupNames(update func(types.JID, string)) {
+	c.client.AddEventHandler(func(v interface{}) {
+		switch e := v.(type) {
+		case *events.JoinedGroup:
+			update(e.JID, e.Name)
+		case *events.GroupInfo:
+			if e.Name != nil {
+				update(e.JID, e.Name.Name)
+			}
+		}
+	})
+}
+
 func (c *Client) ListenDynamic(ctx context.Context, group string, settings func(context.Context) (domain.Settings, error), save func(context.Context, domain.Message) error) {
 	c.client.AddEventHandler(func(v interface{}) {
 		m, ok := v.(*events.Message)

@@ -221,3 +221,23 @@ func (r *Repository) SaveHermesKey(ctx context.Context, key string) error {
 	_, err := r.db.ExecContext(ctx, "INSERT INTO state(key,value) VALUES('hermes_api_key',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key)
 	return err
 }
+
+func (r *Repository) SaveGroupName(ctx context.Context, jid, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, "whatsapp_group:"+jid, name)
+	return err
+}
+
+func (r *Repository) GroupLabel(ctx context.Context, jid string) (string, error) {
+	if jid == "" {
+		return "Origem desconhecida", nil
+	}
+	var name string
+	err := r.db.QueryRowContext(ctx, "SELECT value FROM state WHERE key=?", "whatsapp_group:"+jid).Scan(&name)
+	if err == sql.ErrNoRows {
+		return jid, nil
+	}
+	return name, err
+}

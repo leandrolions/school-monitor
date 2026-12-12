@@ -261,3 +261,51 @@ func TestIndependentWhatsAppGroupAnalysis(t *testing.T) {
 		t.Fatalf("events %v, %v", known, err)
 	}
 }
+
+func TestTelegramGroupLabels(t *testing.T) {
+	ctx := context.Background()
+	repo, err := sqlite.Open(filepath.Join(t.TempDir(), "monitor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	const jid = "1@g.us"
+	now := time.Now().UTC()
+	settings := domain.DefaultSettings("School", "UTC")
+	settings.MonitorAllGroups = true
+	ev := domain.Event{Key: "meeting", Title: "Reunião", Status: "confirmed", Urgent: true}
+	for i, name := range []string{"", "Turma Azul", "Turma Verde"} {
+		if name != "" {
+			if err := repo.SaveGroupName(ctx, jid, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id := fmt.Sprint(i)
+		ev.Action = "Orientação " + id
+		if err := repo.SaveMessage(ctx, domain.Message{ID: jid + "/" + id, GroupJID: jid, At: now.Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+		app := application.New(repo, fixedAnalyzer{events: []domain.Event{ev}}, nil, time.UTC, "School").WithSettings(settings)
+		if err := app.Analyze(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		n, err := repo.NextNotification(ctx)
+		if err != nil || n == nil {
+			t.Fatalf("notification missing: %v", err)
+		}
+		label := name
+		if label == "" {
+			label = jid
+		}
+		if !strings.Contains(n.Body, "Grupo: "+label) {
+			t.Fatalf("missing group in alert: %s", n.Body)
+		}
+		if err := repo.MarkSent(ctx, n.ID); err != nil {
+			t.Fatal(err)
+		}
+		body, err := application.SummaryBody(ctx, repo, settings, now)
+		if err != nil || !strings.Contains(body, "Grupo: "+label) {
+			t.Fatalf("summary: %s, %v", body, err)
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"go.mau.fi/whatsmeow/types"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
 	"school-monitor/internal/adapters/backoffice"
@@ -77,18 +78,18 @@ func runMonitor(parent context.Context) error {
 		}
 		return cfgErr
 	}
-	checkedSingleGroup := false
+	var checkedSingleGroup, loadedAllNames bool
 	ensureConnection := func(ctx context.Context, all bool) error {
 		if err := configurationError(all); err != nil {
 			control.Connection("misconfigured")
 			return err
 		}
-		if wa != nil && wa.State() == "connected" && (all || checkedSingleGroup) {
+		if wa != nil && wa.State() == "connected" && ((all && loadedAllNames) || (!all && checkedSingleGroup)) {
 			return nil
 		}
 		control.Connection("connecting")
 		if wa == nil {
-			checkedSingleGroup = false
+			checkedSingleGroup, loadedAllNames = false, false
 			var err error
 			wa, err = whatsapp.Open(ctx, filepath.Join(dir, "whatsapp.db"))
 			if err != nil {
@@ -96,6 +97,15 @@ func runMonitor(parent context.Context) error {
 				return err
 			}
 			wa.Observe(control.Connection)
+			wa.ObserveGroupNames(func(jid types.JID, name string) {
+				s, err := repo.Settings(ctx)
+				if err == nil && (s.MonitorAllGroups || jid.String() == groupJID) {
+					err = repo.SaveGroupName(ctx, jid.String(), name)
+				}
+				if err != nil && ctx.Err() == nil {
+					log.Print("failed to store WhatsApp group name: ", err)
+				}
+			})
 			wa.ListenDynamic(ctx, groupJID, repo.Settings, repo.SaveMessage)
 			// whatsmeow keeps the socket and its reconnect loop attached to the
 			// context passed to Connect. Use the monitor lifetime here; a short
@@ -125,7 +135,16 @@ func runMonitor(parent context.Context) error {
 			control.Connection("disconnected")
 			return err
 		}
+		for _, g := range groups {
+			if all || g.JID.String() == groupJID {
+				if err := repo.SaveGroupName(ctx, g.JID.String(), g.Name); err != nil {
+					return err
+				}
+			}
+		}
+		loadedAllNames = all
 		if all {
+			checkedSingleGroup = false
 			control.Connection("connected")
 			return nil
 		}

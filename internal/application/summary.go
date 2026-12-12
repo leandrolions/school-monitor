@@ -86,7 +86,13 @@ func SummaryBody(ctx context.Context, repo Repository, s domain.Settings, now ti
 		if summaryEligible(ev, now, s) {
 			n++
 			fmt.Fprintf(&b, "\n• %s — %s\n%s\n", ev.Date, ev.Title, ev.Action)
-			if ev.GroupJID != "" {
+			if s.MonitorAllGroups {
+				label, err := repo.GroupLabel(ctx, ev.GroupJID)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&b, "Grupo: %s\n", label)
+			} else if ev.GroupJID != "" {
 				fmt.Fprintf(&b, "Grupo: %s\n", ev.GroupJID)
 			} else {
 				b.WriteString("Grupo de origem desconhecido\n")
