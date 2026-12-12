@@ -20,6 +20,10 @@ type Settings struct {
 	DeliveryEnabled    bool   `json:"delivery_enabled"`
 }
 
+func ValidGroupJID(jid string) bool {
+	user, server, ok := strings.Cut(jid, "@")
+	return ok && user != "" && !strings.ContainsAny(user, " /\t\r\n") && server == "g.us"
+}
 func DefaultSettings(name, timezone string) Settings {
 	return Settings{Revision: 1, GroupDisplayName: name, Timezone: timezone, AlertWindowDays: 14, SummaryTime: "21:00", AnalysisEnabled: true, EventAlertsEnabled: true, SummaryEnabled: true, DeliveryEnabled: true}
 }

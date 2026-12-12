@@ -38,7 +38,7 @@ func (r *Repository) Migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, `SELECT coalesce(max(version),0) FROM schema_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 3 {
+	if version > 4 {
 		return fmt.Errorf("unsupported database schema version %d", version)
 	}
 	if version < 1 {
@@ -63,6 +63,17 @@ func (r *Repository) Migrate(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN group_jid TEXT NOT NULL DEFAULT '';
  CREATE INDEX messages_group_processing ON messages(group_jid,processed,at);
  INSERT INTO schema_version(version) VALUES(3)`); err != nil {
+			return err
+		}
+	}
+	// Version 3 could assign the current deployment's JID to older records.
+	// Only scoped IDs were generated from a WhatsApp message with a known group.
+	if version < 4 {
+		if _, err = tx.ExecContext(ctx, `UPDATE messages SET group_jid='' WHERE group_jid<>'' AND instr(id,group_jid||'/')<>1;
+			UPDATE events SET payload=json_remove(payload,'$.group_jid')
+			WHERE json_valid(payload) AND json_extract(payload,'$.group_jid')<>''
+			AND instr(key,json_extract(payload,'$.group_jid')||'/')<>1;
+			INSERT INTO schema_version(version) VALUES(4)`); err != nil {
 			return err
 		}
 	}

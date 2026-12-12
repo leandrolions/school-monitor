@@ -78,3 +78,5 @@ Em **Chave da API Hermes**, informe a chave e clique em **Salvar chave**. O moni
 Em **Configurações**, marque **Monitorar todos os grupos do WhatsApp** e salve. A mudança vale para as próximas mensagens recebidas pela conta vinculada, inclusive em grupos dos quais ela passar a participar. Conversas privadas, canais, status e mensagens enviadas pela própria conta ficam fora da coleta. O modo inicial acompanha apenas o `GROUP_JID` da stack. No modo de todos os grupos, essa variável é opcional.
 
 Cada lote enviado ao Hermes contém mensagens e eventos conhecidos de um único grupo. Alertas e resumos identificam o grupo pelo JID. Ao desativar a opção, a coleta volta ao grupo configurado. Mensagens já recebidas continuam na fila e eventos já registrados seguem as regras de retenção.
+
+Para voltar ao modo individual, configure um `GROUP_JID` válido na stack. Se o identificador estiver ausente ou malformado, o painel mantém o modo coletivo. O resumo diário conta todas as mensagens recebidas no dia local, inclusive após troca de modo. Registros antigos sem origem comprovada permanecem separados dos grupos identificados.

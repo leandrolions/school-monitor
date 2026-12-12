@@ -2,7 +2,7 @@
 
 **Avisos escolares importantes do WhatsApp, organizados em português e entregues no Telegram.**
 
-O School Monitor é uma aplicação em Go para ajudar famílias a acompanhar a rotina escolar sem precisar reler todas as conversas do grupo. Ele acompanha um único grupo de WhatsApp, envia textos e legendas ao Hermes para identificar informações relevantes e entrega alertas e um resumo diário pelo Telegram.
+O School Monitor é uma aplicação em Go para ajudar famílias a acompanhar a rotina escolar sem precisar reler todas as conversas do grupo. Ele acompanha um grupo de WhatsApp ou, quando habilitado no backoffice, todos os grupos da conta, envia textos e legendas ao Hermes para identificar informações relevantes e entrega alertas e um resumo diário pelo Telegram.
 
 O foco atual são grupos escolares argentinos com mensagens em espanhol. As interpretações, orientações e notificações são produzidas em português.
 
@@ -98,7 +98,7 @@ cp .env.example .env
 | Variável | Finalidade | Padrão / requisito |
 | --- | --- | --- |
 | `GROUP_NAME` | Nome exibido nas notificações; não seleciona o grupo | `3* Grado A` |
-| `GROUP_JID` | Identificador exato do grupo monitorado | Obrigatório em `monitor` ativo; termina em `@g.us` |
+| `GROUP_JID` | Identificador exato do grupo monitorado | Obrigatório no modo individual; termina em `@g.us` |
 | `TELEGRAM_TOKEN` | Token do bot de destino | Obrigatório em `monitor` ativo |
 | `TELEGRAM_CHAT_ID` | Identificador do chat que receberá os avisos | Obrigatório em `monitor` ativo |
 | `HERMES_BASE_URL` | URL da API de análise, terminada em `/v1` | Obrigatória para análise; exemplo: `http://localhost:8642/v1` |

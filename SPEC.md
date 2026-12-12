@@ -1,6 +1,6 @@
 # Especificação do School Monitor
 
-O School Monitor acompanha um grupo escolar de pais e mães no WhatsApp, identifica compromissos em mensagens em espanhol e entrega orientações em português pelo Telegram. Esta especificação consolida o código atual do projeto, incluindo o backoffice opcional e as decisões acordadas em 27 de novembro de 2026. A versão efetivamente implantada é identificada nas notas de operação; implementação local e implantação são estados distintos.
+O School Monitor acompanha um grupo selecionado ou todos os grupos da conta vinculada no WhatsApp, identifica compromissos em mensagens em espanhol e entrega orientações em português pelo Telegram. Esta especificação consolida o código atual do projeto, incluindo o backoffice opcional e as decisões acordadas em 27 de novembro de 2026. A versão efetivamente implantada é identificada nas notas de operação; implementação local e implantação são estados distintos.
 
 ## Problema
 
@@ -12,7 +12,7 @@ O produto deve reduzir a necessidade de reler conversas, preservar os compromiss
 
 ## Solução
 
-Uma aplicação persistente recebe mensagens de um único grupo autorizado, grava os textos localmente e solicita ao Hermes uma análise com contexto recente e eventos conhecidos. Ela valida a resposta, ignora eventos com título e data já conhecidos e salva os demais junto com seus alertas em uma transação.
+Uma aplicação persistente recebe mensagens dos grupos autorizados pelo modo selecionado, grava os textos localmente e solicita ao Hermes uma análise com contexto recente e eventos conhecidos. Ela valida a resposta, ignora eventos com título e data já conhecidos e salva os demais junto com seus alertas em uma transação.
 
 O Telegram recebe alertas de eventos dentro da janela de 14 dias, urgentes ou cancelados. Após as 21h, recebe também um resumo diário dos compromissos elegíveis e da quantidade de mensagens recebidas no dia. Alertas e itens do resumo exibem título, data e ação, sem situação ou origem.
 
@@ -57,13 +57,13 @@ O processamento depende de ativação explícita. Mensagens, eventos, notificaç
 19. Como responsável por um aluno, quero receber título, data e o que fazer, para entender cada alerta rapidamente.
 20. Como responsável por um aluno, quero que situação e origem não apareçam nas mensagens, para manter os avisos concisos.
 21. Como responsável por um aluno, quero receber um resumo após as 21h, para revisar os compromissos e pendências do dia.
-22. Como responsável por um aluno, quero saber quantas mensagens o monitor recebeu naquele dia, para dimensionar a atividade do grupo.
+22. Como responsável por um aluno, quero saber quantas mensagens o monitor recebeu naquele dia, para dimensionar a atividade total do monitor.
 23. Como responsável por um aluno, quero receber um resumo mesmo sem compromissos elegíveis, para saber que não foram identificadas pendências na janela.
 24. Como responsável por um aluno, quero evitar uma segunda geração do resumo ao reiniciar o monitor no mesmo dia, para reduzir avisos redundantes.
 25. Como operador, quero vincular a conta por QR Code e reutilizar a sessão, para manter o monitor em execução sem pareamentos frequentes.
 26. Como operador, quero listar os grupos disponíveis, para configurar o identificador correto do grupo escolar.
 27. Como operador, quero aguardar uma conexão autenticada antes de consultar grupos, para suportar a reconexão posterior ao pareamento.
-28. Como operador, quero que mensagens de outros grupos e da própria conta sejam ignoradas, para limitar o processamento ao escopo configurado.
+28. Como operador, quero que mensagens fora do escopo configurado e da própria conta sejam ignoradas, para limitar o processamento ao escopo configurado.
 29. Como operador, quero persistir mensagens antes de analisar, para que falhas posteriores permitam novas tentativas.
 30. Como operador, quero manter mensagens pendentes quando a análise falhar ou for inválida, para evitar perda silenciosa de comunicados.
 31. Como operador, quero gravar eventos, alertas e processamento do lote atomicamente, para impedir estados parciais.
@@ -91,8 +91,8 @@ A execução pressupõe uma instância ativa por sessão e banco. O ciclo é seq
 
 1. A conta é vinculada por QR Code quando ainda não possui sessão. A sessão é persistida para reutilização.
 2. A consulta de grupos aguarda conexão autenticada, com limite de 60 segundos, incluindo a reconexão esperada após o pareamento.
-3. O monitor valida que o grupo configurado pertence aos grupos da conta e que seu identificador termina em `@g.us`.
-4. Somente mensagens do grupo configurado e recebidas de outras contas seguem para persistência.
+3. No modo individual, o monitor valida que o grupo configurado pertence aos grupos da conta e que seu identificador termina em `@g.us`.
+4. O modo individual recebe mensagens do grupo configurado. O modo coletivo inclui todos os grupos presentes e futuros. Ambos excluem conversas privadas, canais, status e mensagens próprias. Cada análise usa mensagens, contexto anterior e eventos do mesmo grupo. O histórico sem origem comprovada mantém um contexto separado.
 5. O adaptador extrai texto simples, texto estendido e legendas de imagens ou documentos. Conteúdos sem texto recebem uma indicação de mídia não interpretada.
 6. Textos acima de 12.000 caracteres Unicode são reduzidos aos primeiros 12.000 e recebem uma indicação de truncamento.
 7. Cada mensagem registra identificador, instante com offset do fuso configurado, remetente e texto. Repetir o mesmo identificador não insere outra mensagem.
@@ -150,7 +150,7 @@ A identificação persistente do alerta é derivada do conteúdo do evento e da 
 
 O resumo é gerado no primeiro ciclo que alcança essa etapa a partir do horário configurado, inicialmente 21h, no fuso operacional persistido. A marca de geração é o dia local e persiste entre reinícios. A consulta às notificações de resumo já existentes também impede nova geração ao revisitar uma data após alterações de fuso. Não há recuperação automática dos resumos de dias anteriores.
 
-O cabeçalho informa a data em formato dia/mês/ano, o nome configurado do grupo e a quantidade de mensagens persistidas com data de recebimento naquele dia. A contagem inclui mensagens pendentes e sem evento extraído. Ela compara os instantes recebidos com os limites do dia local, incluindo mudanças de offset e horário de verão.
+O cabeçalho informa a data em formato dia/mês/ano, o escopo agregado do monitor e a quantidade total de mensagens persistidas com data de recebimento naquele dia. A contagem inclui mensagens pendentes e sem evento extraído. Ela compara os instantes recebidos com os limites do dia local, incluindo mudanças de offset e horário de verão.
 
 Cada item contém data, título e ação. Situação e origem não aparecem. Eventos datados entram somente na janela de antecedência configurada, inicialmente 14 dias, mesmo quando urgentes ou cancelados. Eventos sem data entram quando urgentes ou cancelados. Sem itens elegíveis, o resumo informa que nenhum compromisso foi identificado na janela.
 
@@ -180,7 +180,7 @@ O Telegram recebe texto simples no chat configurado. Corpos longos são dividido
 
 | Configuração | Comportamento |
 | --- | --- |
-| `GROUP_JID` | Identificador obrigatório do único grupo no monitor ativo; deve terminar em `@g.us` e pertencer à conta. |
+| `GROUP_JID` | Identificador obrigatório no modo individual e opcional no modo coletivo; deve terminar em `@g.us` e pertencer à conta. |
 | `GROUP_NAME` | Nome de exibição; padrão `3* Grado A`. Não seleciona o grupo monitorado. |
 | `TELEGRAM_TOKEN` | Token obrigatório do bot no monitor ativo. |
 | `TELEGRAM_CHAT_ID` | Chat obrigatório de destino no monitor ativo. |
@@ -232,7 +232,7 @@ Sessão, textos, remetentes e eventos são dados privados. Credenciais, QR Codes
 
 O backoffice opcional executa no mesmo processo Go e consulta o SQLite existente. Ele oferece autenticação de um administrador, visão geral, consultas paginadas de eventos e mensagens, histórico de análises, notificações e tentativas de entrega, configurações operacionais, prévia do resumo, diagnóstico das integrações e atividade administrativa. O [guia do backoffice](BACKOFFICE.md) detalha as variáveis e a implantação; o [plano](BACKOFFICE_PLAN.md) descreve os marcos e a segunda versão.
 
-As configurações operacionais são criadas uma vez, mantidas no banco e alteradas com controle de revisão e auditoria atômica. Elas incluem nome de exibição, janela de alerta, horário do resumo, fuso e controles independentes de análise, criação de alertas, geração de resumos e entrega. Cada ciclo usa uma cópia estável dessas configurações. Credenciais, grupo selecionado, endpoints e autorização de processamento externo permanecem no ambiente.
+As configurações operacionais são criadas uma vez, mantidas no banco e alteradas com controle de revisão e auditoria atômica. Elas incluem modo de coleta individual ou coletivo, nome de exibição, janela de alerta, horário do resumo, fuso e controles independentes de análise, criação de alertas, geração de resumos e entrega. Cada ciclo usa uma cópia estável dessas configurações. Credenciais, grupo selecionado, endpoints e autorização de processamento externo permanecem no ambiente.
 
 Quando habilitado, o servidor web permanece disponível durante pausa, falta de autorização externa e falhas das integrações. Operações administrativas de entrega e verificação do Hermes são persistidas e executadas pelo mesmo worker, sem chamadas externas dentro de um handler HTTP. A prévia não envia mensagens nem altera a marca do resumo. A repetição manual é restrita a notificações pendentes e revalida esse estado antes da entrega.
 
@@ -254,7 +254,12 @@ Esses pontos foram confirmados pelo responsável pelo projeto. Testes automatiza
 
 | Área | Cenário | Resultado esperado |
 | --- | --- | --- |
-| Recepção | Mensagem de outro grupo ou da própria conta | Não persistir para análise. |
+| Recepção | Modo individual, mensagem de outro grupo ou própria | Não persistir para análise. |
+| Recepção | Modo coletivo, mensagem de um grupo recém-ingressado | Receber automaticamente e analisar no contexto daquele grupo. |
+| Configuração | Desativar modo coletivo sem GROUP_JID válido | Recusar a alteração e manter o modo coletivo ativo. |
+| Migração | Registro histórico sem identificação verificável | Preservar a origem desconhecida e isolar o registro de grupos identificados. |
+| Retentativa | Renomear o grupo durante a espera após falha | Respeitar o prazo já agendado. |
+| Resumo | Trocar o modo após receber mensagens de vários grupos | Mostrar o total do monitor e identificar a origem dos eventos. |
 | Recepção | Mesmo ID de mensagem recebido duas vezes | Manter uma única mensagem. |
 | Recepção | Texto, texto estendido ou legenda disponível | Persistir o texto extraído com identificação e instante. |
 | Recepção | Mídia sem texto ou texto acima do limite | Persistir indicação de mídia ou texto truncado conforme a regra. |
@@ -300,7 +305,7 @@ A verificação automatizada do projeto usa os testes Go de todos os pacotes e a
 
 A primeira versão do backoffice foi implementada como recurso opcional. Sua implantação e a configuração das credenciais são etapas separadas. A edição de eventos e a aprovação de duplicatas permanecem para uma segunda versão.
 
-- Monitorar vários grupos ou famílias na mesma instância.
+- Gerenciar várias contas de WhatsApp ou separar famílias na mesma instância.
 - Transcrever áudio, interpretar imagens, extrair conteúdo de PDFs ou executar OCR.
 - Importar automaticamente o histórico anterior à vinculação.
 - Criar calendário, lembretes por horário ou edição manual de eventos.

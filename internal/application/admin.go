@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	ErrConflict = errors.New("record changed; reload and try again")
-	ErrNotFound = errors.New("record not found")
-	ErrDisabled = errors.New("operation is disabled")
-	ErrInvalid  = errors.New("invalid request")
+	ErrConflict      = errors.New("record changed; reload and try again")
+	ErrNotFound      = errors.New("record not found")
+	ErrDisabled      = errors.New("operation is disabled")
+	ErrGroupRequired = errors.New("single-group mode requires GROUP_JID")
+	ErrInvalid       = errors.New("invalid request")
 )
 
 type Filter struct {
@@ -90,18 +91,31 @@ type AdminStore interface {
 }
 
 type Admin struct {
-	store   AdminStore
-	repo    Repository
-	control *Control
+	store    AdminStore
+	repo     Repository
+	control  *Control
+	groupJID string
 }
 
-func NewAdmin(store AdminStore, repo Repository, control *Control) *Admin {
-	return &Admin{store, repo, control}
+func NewAdmin(store AdminStore, repo Repository, control *Control, groupJID string) *Admin {
+	return &Admin{store, repo, control, groupJID}
 }
 func (a *Admin) Settings(ctx context.Context) (domain.Settings, error) { return a.store.Settings(ctx) }
 func (a *Admin) SaveSettings(ctx context.Context, s domain.Settings) (domain.Settings, error) {
 	if err := s.Validate(); err != nil {
 		return s, fmt.Errorf("%w: %s", ErrInvalid, err)
+	}
+	if !s.MonitorAllGroups && !domain.ValidGroupJID(a.groupJID) {
+		current, err := a.store.Settings(ctx)
+		if err != nil {
+			return s, err
+		}
+		if current.Revision != s.Revision {
+			return s, ErrConflict
+		}
+		if current.MonitorAllGroups {
+			return s, ErrGroupRequired
+		}
 	}
 	return a.store.SaveSettings(ctx, s, "admin")
 }

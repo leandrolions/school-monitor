@@ -26,18 +26,19 @@ type RuntimeStatus struct {
 }
 
 type Control struct {
-	store     AdminStore
-	allowed   bool
-	cycle     func(context.Context, domain.Settings, time.Time) error
-	check     func(context.Context, domain.Settings) error
-	retry     func(context.Context, domain.Settings, string) error
-	metadata  map[string]any
-	mu        sync.RWMutex
-	serial    sync.Mutex
-	status    RuntimeStatus
-	next      time.Time
-	failures  int
-	reconnect chan struct{}
+	store              AdminStore
+	allowed            bool
+	cycle              func(context.Context, domain.Settings, time.Time) error
+	check              func(context.Context, domain.Settings) error
+	retry              func(context.Context, domain.Settings, string) error
+	metadata           map[string]any
+	mu                 sync.RWMutex
+	serial             sync.Mutex
+	status             RuntimeStatus
+	next               time.Time
+	lastCycleAllGroups bool
+	failures           int
+	reconnect          chan struct{}
 }
 
 func NewControl(store AdminStore, allowed bool, metadata map[string]any, cycle func(context.Context, domain.Settings, time.Time) error, check func(context.Context, domain.Settings) error, retry func(context.Context, domain.Settings, string) error) *Control {
@@ -81,7 +82,8 @@ func (c *Control) Step(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if cmd == nil && now.Before(c.next) && c.Status().AppliedRevision == s.Revision {
+	scopeFix := c.Status().Connection == "misconfigured" && s.MonitorAllGroups != c.lastCycleAllGroups
+	if cmd == nil && now.Before(c.next) && !scopeFix {
 		select {
 		case <-c.reconnect:
 		default:
@@ -134,6 +136,7 @@ func (c *Control) Step(ctx context.Context, now time.Time) error {
 	if c.cycle == nil {
 		return ErrDisabled
 	}
+	c.lastCycleAllGroups = s.MonitorAllGroups
 	err = c.cycle(ctx, s, now)
 	c.mu.Lock()
 	c.status.LastCycle = now.UTC().Format(time.RFC3339)

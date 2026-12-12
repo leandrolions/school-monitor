@@ -178,6 +178,8 @@ func respond(w http.ResponseWriter, v any, err error) {
 	}
 	status, code := 500, "operation_failed"
 	switch {
+	case errors.Is(err, application.ErrGroupRequired):
+		status, code = 400, "single_group_required"
 	case errors.Is(err, application.ErrInvalid):
 		status, code = 400, "invalid_request"
 	case errors.Is(err, application.ErrConflict):

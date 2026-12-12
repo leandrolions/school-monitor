@@ -50,11 +50,7 @@ func runMonitor(parent context.Context) error {
 	if err = repo.SeedSettings(ctx, domain.DefaultSettings(env("GROUP_NAME", "3* Grado A"), env("TZ", "America/Argentina/Buenos_Aires"))); err != nil {
 		return err
 	}
-	if group := os.Getenv("GROUP_JID"); strings.HasSuffix(group, "@g.us") {
-		if err := repo.AssignLegacyGroup(ctx, group); err != nil {
-			return err
-		}
-	}
+	groupJID := os.Getenv("GROUP_JID")
 	cfg, cfgErr := hermes.EndpointFromEnv()
 	httpClient := httpapi.NewClient()
 	analyzer := hermes.NewWithStoredKey(cfg, httpClient, repo.HermesKey)
@@ -76,7 +72,7 @@ func runMonitor(parent context.Context) error {
 				return fmt.Errorf("set the %s environment variable", key)
 			}
 		}
-		if !all && !strings.HasSuffix(os.Getenv("GROUP_JID"), "@g.us") {
+		if !all && !domain.ValidGroupJID(groupJID) {
 			return fmt.Errorf("GROUP_JID must identify an @g.us group")
 		}
 		return cfgErr
@@ -100,7 +96,7 @@ func runMonitor(parent context.Context) error {
 				return err
 			}
 			wa.Observe(control.Connection)
-			wa.ListenDynamic(ctx, os.Getenv("GROUP_JID"), repo.Settings, repo.SaveMessage)
+			wa.ListenDynamic(ctx, groupJID, repo.Settings, repo.SaveMessage)
 			// whatsmeow keeps the socket and its reconnect loop attached to the
 			// context passed to Connect. Use the monitor lifetime here; a short
 			// startup timeout would disconnect the socket immediately after
@@ -135,7 +131,7 @@ func runMonitor(parent context.Context) error {
 		}
 		found := false
 		for _, group := range groups {
-			if group.JID.String() == os.Getenv("GROUP_JID") {
+			if group.JID.String() == groupJID {
 				found = true
 				log.Printf("Monitoring %s", group.Name)
 				break
@@ -183,7 +179,7 @@ func runMonitor(parent context.Context) error {
 		}
 		return newMonitor(s).Retry(ctx, id)
 	})
-	admin := application.NewAdmin(repo, repo, control)
+	admin := application.NewAdmin(repo, repo, control, groupJID)
 	var server *http.Server
 	serverErrors := make(chan error, 1)
 	if webEnabled {

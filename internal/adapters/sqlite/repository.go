@@ -74,21 +74,6 @@ func (r *Repository) PreviousForGroup(ctx context.Context, group string) ([]doma
 	return r.messages(ctx, `SELECT id,at,sender,text,group_jid FROM (SELECT * FROM messages WHERE processed=1 AND group_jid=? ORDER BY at DESC,id DESC LIMIT 40) ORDER BY at,id`, group)
 }
 
-// Older databases monitored only the group configured in the deployment.
-func (r *Repository) AssignLegacyGroup(ctx context.Context, group string) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE messages SET group_jid=? WHERE group_jid=''", group); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE events SET payload=json_set(payload,'$.group_jid',?) WHERE json_valid(payload) AND json_extract(payload,'$.group_jid') IS NULL`, group); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
 func (r *Repository) Known(ctx context.Context) ([]domain.Event, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT payload FROM events ORDER BY key")
 	if err != nil {
