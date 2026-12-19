@@ -53,7 +53,7 @@ func adminSetup(t *testing.T) *adminFixture {
 		t.Fatal(err)
 	}
 	c := application.NewControl(repo, true, map[string]any{"model": "test-model", "prompt": hermes.Prompt}, func(context.Context, domain.Settings, time.Time) error { return nil }, func(context.Context, domain.Settings) error { return nil }, func(context.Context, domain.Settings, string) error { return nil })
-	return &adminFixture{repo: repo, admin: application.NewAdmin(repo, repo, c), control: c, path: path}
+	return &adminFixture{repo: repo, admin: application.NewAdmin(repo, repo, c, "1@g.us"), control: c, path: path}
 }
 func mustSettings(t *testing.T, r *sqlite.Repository) domain.Settings {
 	t.Helper()
@@ -644,7 +644,7 @@ func TestCommandsAreIdempotentSerializedAndRespectConsent(t *testing.T) {
 		calls.Add(1)
 		return f.repo.MarkSent(ctx, id)
 	})
-	admin := application.NewAdmin(f.repo, f.repo, control)
+	admin := application.NewAdmin(f.repo, f.repo, control, "1@g.us")
 	if err := f.repo.Enqueue(ctx, domain.Notification{ID: "pending", Body: "queued"}); err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +685,7 @@ func TestCommandsAreIdempotentSerializedAndRespectConsent(t *testing.T) {
 		t.Fatal("synthetic check changed monitored data")
 	}
 	blocked := application.NewControl(f.repo, false, nil, nil, nil, nil)
-	blockedAdmin := application.NewAdmin(f.repo, f.repo, blocked)
+	blockedAdmin := application.NewAdmin(f.repo, f.repo, blocked, "1@g.us")
 	if _, err = blockedAdmin.Request(ctx, "hermes_check", "", "disabled-request-key"); !errors.Is(err, application.ErrDisabled) {
 		t.Fatal("external consent bypassed")
 	}
@@ -760,5 +760,105 @@ func TestIntegrationCredentialsInBackoffice(t *testing.T) {
 	key, err := repo.HermesKey(context.Background())
 	if err != nil || key != input["key"] {
 		t.Fatal("credential did not persist")
+	}
+}
+
+func TestCollectiveModeRequiresGroupToSwitchBack(t *testing.T) {
+	f := adminSetup(t)
+	ctx := context.Background()
+	s := mustSettings(t, f.repo)
+	s.MonitorAllGroups = true
+	saved, err := f.admin.SaveSettings(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.MonitorAllGroups = false
+	for _, jid := range []string{"", "@g.us", "1@s.whatsapp.net"} {
+		admin := application.NewAdmin(f.repo, f.repo, f.control, jid)
+		if _, err = admin.SaveSettings(ctx, saved); !errors.Is(err, application.ErrGroupRequired) {
+			t.Fatalf("jid %q: %v", jid, err)
+		}
+		if actual := mustSettings(t, f.repo); !actual.MonitorAllGroups || actual.Revision != saved.Revision {
+			t.Fatal("invalid transition was persisted")
+		}
+	}
+	if _, err = f.admin.SaveSettings(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRenamingGroupRespectsRetryDelay(t *testing.T) {
+	f := adminSetup(t)
+	ctx := context.Background()
+	now := time.Now()
+	attempts := 0
+	c := application.NewControl(f.repo, true, nil, func(context.Context, domain.Settings, time.Time) error { attempts++; return errors.New("offline") }, nil, nil)
+	if c.Step(ctx, now) == nil {
+		t.Fatal("expected cycle failure")
+	}
+	s := mustSettings(t, f.repo)
+	s.GroupDisplayName = "Updated"
+	if _, err := f.admin.SaveSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Step(ctx, now.Add(time.Second)); err != nil || attempts != 1 {
+		t.Fatal("premature retry", err)
+	}
+	if c.Step(ctx, now.Add(time.Minute)) == nil || attempts != 2 {
+		t.Fatal("scheduled retry skipped")
+	}
+}
+
+func TestSummaryIncludesEarlierGroupsAfterModeChange(t *testing.T) {
+	f := adminSetup(t)
+	ctx := context.Background()
+	now := time.Now()
+	s := mustSettings(t, f.repo)
+	s.MonitorAllGroups = true
+	s, err := f.admin.SaveSettings(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []string{"1@g.us", "2@g.us"} {
+		if err := f.repo.SaveMessage(ctx, domain.Message{GroupJID: group, ID: group + "/1", At: now.Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.MonitorAllGroups = false
+	s, err = f.admin.SaveSettings(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := f.admin.Preview(ctx, s, now)
+	if err != nil || !strings.Contains(body, "Atividade total do monitor") || !strings.Contains(body, "Mensagens recebidas hoje: 2") || strings.Contains(body, "Grupo: "+s.GroupDisplayName) {
+		t.Fatalf("incorrect aggregate: %s, %v", body, err)
+	}
+}
+
+func TestMigrationSeparatesUnverifiedGroupAssignments(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v3.db")
+	r, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	sqlExec(t, path, `DELETE FROM schema_version WHERE version=4;
+ INSERT INTO messages(id,group_jid,processed,at,sender,text) VALUES('legacy','2@g.us',1,'2026-12-01','parent','old'),('2@g.us/new','2@g.us',1,'2026-12-02','parent','new');
+ INSERT INTO events(key,payload) VALUES('meeting','{"key":"meeting","group_jid":"2@g.us"}'),('2@g.us/new','{"key":"2@g.us/new","group_jid":"2@g.us"}');`)
+	r, err = sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for group, id := range map[string]string{"": "legacy", "2@g.us": "2@g.us/new"} {
+		rows, err := r.PreviousForGroup(ctx, group)
+		if err != nil || len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("context %s: %v %v", group, rows, err)
+		}
+	}
+	events, err := r.Known(ctx)
+	if err != nil || len(events) != 2 || events[0].GroupJID != "2@g.us" || events[1].GroupJID != "" {
+		t.Fatalf("events: %v %v", events, err)
 	}
 }

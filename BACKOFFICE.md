@@ -72,3 +72,11 @@ Bcrypt hashes contain `$` characters. If the hash is written literally in the Co
 Em **Integrações**, clique em **Mostrar QR code**. No WhatsApp do celular, abra **Aparelhos conectados → Conectar um aparelho** e escaneie o código. O painel acompanha a renovação do código e confirma a conexão. O monitor precisa estar autorizado com `ALLOW_EXTERNAL_PROCESSING=yes` e ter as configurações de grupo e integrações válidas. A sessão fica em `/data/whatsapp.db`.
 
 Em **Chave da API Hermes**, informe a chave e clique em **Salvar chave**. O monitor, o teste do painel e o comando `check-hermes` consultam o valor salvo em `/data/monitor.db`. Enquanto não houver chave salva, usam a configuração do ambiente. Para trocar a chave, salve o novo valor. A chave fica em texto claro no volume e nas cópias do banco. Restrinja o acesso a esses arquivos e use HTTPS para administrar o painel.
+
+### Monitorar todos os grupos
+
+Em **Configurações**, marque **Monitorar todos os grupos do WhatsApp** e salve. A mudança vale para as próximas mensagens recebidas pela conta vinculada, inclusive em grupos dos quais ela passar a participar. Conversas privadas, canais, status e mensagens enviadas pela própria conta ficam fora da coleta. O modo inicial acompanha apenas o `GROUP_JID` da stack. No modo de todos os grupos, essa variável é opcional.
+
+Cada lote enviado ao Hermes contém mensagens e eventos conhecidos de um único grupo. No modo coletivo, cada alerta, atualização e item do resumo informa o nome do grupo no WhatsApp. Se o nome ainda estiver indisponível, o monitor mostra o JID. Registros sem JID aparecem com origem desconhecida. Ao desativar a opção, a coleta volta ao grupo configurado. Mensagens já recebidas continuam na fila e eventos já registrados seguem as regras de retenção.
+
+Para voltar ao modo individual, configure um `GROUP_JID` válido na stack. Se o identificador estiver ausente ou malformado, o painel mantém o modo coletivo. O resumo diário conta todas as mensagens recebidas no dia local, inclusive após troca de modo. Registros antigos sem origem comprovada permanecem separados dos grupos identificados.
